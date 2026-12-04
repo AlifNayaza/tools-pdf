@@ -276,12 +276,14 @@
         let charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
         const imageCoverage = imageArea / (W * H);
         let scanned = charCount < 15 && imageCoverage > 0.4;
-        let scanImage = null, ocr = false;
+        let scanImage = null, ocr = false, ocrFigures = [];
 
         if (scanned && hooks.ocrPage) {
             // Halaman scan: kenali teks (OCR) lalu perlakukan seperti halaman teks biasa
             try {
-                const ocrItems = await hooks.ocrPage(page, W, H);
+                const res = await hooks.ocrPage(page, W, H);
+                const ocrItems = Array.isArray(res) ? res : (res && res.items) || [];
+                if (res && res.figures) ocrFigures = res.figures;
                 if (ocrItems && ocrItems.length) {
                     items.push(...ocrItems);
                     charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
@@ -314,7 +316,20 @@
             }
         }
 
+        // bagan/foto yang ditemukan pada halaman scan ikut sebagai gambar
+        if (!scanned && ocrFigures.length) ocrFigures.forEach(f => { if (f && f.enc) outImages.push(f); });
+
         return { W, H, items, images: outImages, hrules, vrules, charCount, scanned, scanImage, ocr, imageCoverage };
+    }
+
+    /** Huruf kapital nyasar khas OCR di akhir/awal kata. */
+    function fixOcrCase(t) {
+        if (t.length > 1 && /[\/-]/.test(t)) return t.split(/([\/-])/).map(p => (p === '/' || p === '-' ? p : fixOcrCase(p))).join('');
+        let m = /^([A-Z][a-z]{2,})([A-Z])([.,;:]?)$/.exec(t);
+        if (m) return m[1] + m[2].toLowerCase() + m[3];
+        m = /^([A-Z])([A-Z])([a-z]{2,})([.,;:]?)$/.exec(t);
+        if (m) return m[1] + m[2].toLowerCase() + m[3] + m[4];
+        return t;
     }
 
     /**
@@ -327,28 +342,197 @@
         const family = opts.family || 'Arial';
         const items = [];
         (data && data.blocks || []).forEach(block => (block.paragraphs || []).forEach(par => (par.lines || []).forEach(line => {
-            const words = (line.words || []).filter(w => w.text && w.text.trim() && (w.confidence == null || w.confidence >= minConf));
+            // garis tepi kotak/tabel sering terbaca sebagai "|" atau "[": buang
+            const allWords = (line.words || []).filter(w => w.text && w.text.trim() && !/^[|\[\]{}_]+$/.test(w.text.trim()));
+            const okConf = w => w.confidence == null || w.confidence >= minConf;
+            // titik-titik daftar isi membuat kata itu berkeyakinan rendah: deteksi sebelum disaring
+            let leaderIdx = allWords.findIndex(w => /\.{3,}|…{2,}/.test(w.text));
+            if (leaderIdx < 0 && allWords.length >= 4) {
+                const last = allWords.length - 1;
+                if (/^\d{1,4}\W*$/.test(allWords[last].text) || /\d{1,3}$/.test(allWords[last].text)) {
+                    let j = last - 1;
+                    while (j >= 1 && allWords[j].confidence != null && allWords[j].confidence < 55) j--;
+                    if (last - j - 1 >= 2) leaderIdx = j + 1;
+                }
+            }
+            const words = leaderIdx >= 0
+                ? allWords.slice(0, leaderIdx).filter(okConf).concat(allWords.slice(leaderIdx))
+                : allWords.filter(okConf);
             if (!words.length) return;
+            // derau: baris berisi satu karakter saja (mis. logo terbaca "D")
+            if (words.map(w => w.text).join('').replace(/[^A-Za-z0-9]/g, '').length <= 1) return;
             const lb = line.bbox;
             const ra = line.rowAttributes || {};
             const rowH = ra.row_height || (lb.y1 - lb.y0);
             // tinggi baris Tesseract (ascender + x-height + descender) kira-kira 0,92x ukuran font (dikalibrasi dari teks 12 pt)
-            const size = clamp(Math.round(rowH * k / 0.92 * 2) / 2, 5, 60);
+            let sizeRaw = rowH * k / 0.92;
+            // Font asli tidak diketahui dan Word memakai Arial: jangan sampai baris jadi lebih lebar dari aslinya
+            // (rata-rata lebar huruf Arial untuk teks campuran ~0,5 em), agar halaman tidak meluap.
+            const lineChars = words.reduce((n, w) => n + w.text.length, 0) + words.length - 1;
+            if (lineChars >= 30) {
+                const lineW = (words[words.length - 1].bbox.x1 - words[0].bbox.x0) * k;
+                sizeRaw = Math.min(sizeRaw, lineW / (lineChars * 0.5));
+            }
+            const size = clamp(Math.round(sizeRaw * 2) / 2, 5, 60);
             const bl = line.baseline;
             const baseAt = x => {
                 if (bl && bl.has_baseline !== false && bl.x1 !== bl.x0) return bl.y0 + (bl.y1 - bl.y0) * (x - bl.x0) / (bl.x1 - bl.x0);
                 return lb.y1 - (ra.descenders || rowH * 0.2);
             };
-            words.forEach(w => {
+            // Baris daftar isi: "Judul ........ 12" (titik-titik sering terbaca sebagai huruf acak)
+            let use = words, pageNum = null;
+            const li = leaderIdx >= 0 ? (allWords.length === words.length ? leaderIdx : words.indexOf(allWords[leaderIdx])) : -1;
+            if (li >= 0) {
+                const head = words.slice(0, li);
+                const cut = /\.{3,}|…{2,}/.test(words[li].text) ? words[li].text.split(/\.{3,}|…{2,}/)[0] : '';
+                if (cut.replace(/[.\s]/g, '')) head.push(Object.assign({}, words[li], { text: cut, bbox: words[li].bbox }));
+                const last = words[words.length - 1];
+                const m = /(\d{1,4})\D*$/.exec(last.text);
+                if (words.length - 1 > li && m) pageNum = { w: last, num: m[1] };
+                else if (words.length - 1 === li && /(\d{1,4})$/.test(words[li].text)) pageNum = { w: words[li], num: /(\d{1,4})$/.exec(words[li].text)[1] };
+                use = head;
+            }
+            use.forEach(w => {
                 const cx = (w.bbox.x0 + w.bbox.x1) / 2;
                 const x = w.bbox.x0 * k, wd = (w.bbox.x1 - w.bbox.x0) * k;
                 items.push({
-                    str: cleanText(w.text), x, y: baseAt(cx) * k, w: wd, x1: x + wd, size,
+                    str: fixOcrCase(cleanText(w.text)), x, y: baseAt(cx) * k, w: wd, x1: x + wd, size,
                     family, bold: !!w.is_bold, italic: !!w.is_italic, link: null
                 });
             });
+            if (li >= 0 && use.length) {
+                const pw = pageNum ? pageNum.w : words[words.length - 1];
+                const cx = (pw.bbox.x0 + pw.bbox.x1) / 2;
+                items.push({
+                    str: pageNum ? pageNum.num : '', x: pw.bbox.x0 * k, y: baseAt(cx) * k, w: (pw.bbox.x1 - pw.bbox.x0) * k,
+                    x1: pw.bbox.x1 * k, size, family, bold: false, italic: false, link: null, tocNum: true
+                });
+            }
         })));
+        // Ukuran huruf hasil OCR bervariasi tipis per baris: samakan ke ukuran teks isi halaman,
+        // agar paragraf tidak terpecah dan tampilannya seragam. Judul yang jauh lebih besar tetap.
+        if (opts.normalizeSizes !== false && items.length) {
+            const wts = new Map();
+            items.forEach(it => wts.set(it.size, (wts.get(it.size) || 0) + it.str.length));
+            let mode = items[0].size, best = -1;
+            wts.forEach((wv, sz) => { if (wv > best) { best = wv; mode = sz; } });
+            items.forEach(it => { if (it.size >= mode * 0.72 && it.size <= mode * 1.28) it.size = mode; });
+        }
+        if (opts.boxed) items.forEach(it => { it.boxed = true; it.bold = true; });
         return items;
+    }
+
+    /** Ringkasan kualitas hasil Tesseract, untuk memilih mode segmentasi terbaik. */
+    function ocrQuality(data) {
+        let good = 0, lines = 0, shortLines = 0, leaders = 0;
+        (data && data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => {
+            const t = (l.words || []).map(w => w.text).join(' ').trim();
+            if (!t) return;
+            lines++;
+            if (t.replace(/[^A-Za-z0-9]/g, '').length <= 3) shortLines++;
+            if (/\.{4,}/.test(t)) leaders++;
+            (l.words || []).forEach(w => { if (/^[A-Za-zÀ-ÿ]{3,}[.,;:]?$/.test(w.text) && (w.confidence == null || w.confidence >= 60)) good++; });
+        })));
+        return { good, lines, shortLines, leaders, needsRetry: lines > 4 && (shortLines / lines > 0.25 || leaders >= 3) };
+    }
+
+    /**
+     * Cari wilayah grafik (bagan, diagram, foto, logo) pada halaman hasil render.
+     * gray: luminance per piksel (Uint8Array/Uint8ClampedArray, w*h).
+     * wordBoxes: kotak kata hasil OCR {x0,y0,x1,y1} di koordinat piksel yang sama.
+     * Hasil: [{x0,y0,x1,y1}] dalam piksel. Wilayah yang padat teks (tabel) tidak dikembalikan.
+     */
+    function findFigureRegions(gray, w, h, wordBoxes, opts) {
+        opts = opts || {};
+        const cell = Math.max(4, Math.round(w / 160));
+        const gw = Math.ceil(w / cell), gh = Math.ceil(h / cell);
+        const ink = new Uint16Array(gw * gh);
+        for (let y = 0; y < h; y++) {
+            const row = y * w, cy = ((y / cell) | 0) * gw;
+            for (let x = 0; x < w; x++) if (gray[row + x] < 150) ink[cy + ((x / cell) | 0)]++;
+        }
+        // sel yang tertutup kata (diperlebar 1 sel) bukan grafik
+        const text = new Uint8Array(gw * gh);
+        wordBoxes.forEach(b => {
+            const x0 = Math.max(0, ((b.x0 / cell) | 0) - 1), x1 = Math.min(gw - 1, ((b.x1 / cell) | 0) + 1);
+            const y0 = Math.max(0, ((b.y0 / cell) | 0) - 1), y1 = Math.min(gh - 1, ((b.y1 / cell) | 0) + 1);
+            for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) text[y * gw + x] = 1;
+        });
+        const minInk = Math.max(2, cell * cell * 0.03);
+        const g = new Uint8Array(gw * gh);
+        for (let i = 0; i < g.length; i++) if (!text[i] && ink[i] >= minInk) g[i] = 1;
+        // perlebar 2 sel agar garis & kotak bagan menyatu
+        const R = 2, gd = new Uint8Array(gw * gh);
+        for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+            if (!g[y * gw + x]) continue;
+            for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+                const yy = y + dy, xx = x + dx;
+                if (yy >= 0 && yy < gh && xx >= 0 && xx < gw) gd[yy * gw + xx] = 1;
+            }
+        }
+        // komponen terhubung
+        const label = new Int32Array(gw * gh).fill(-1);
+        const comps = [];
+        const stack = [];
+        for (let i = 0; i < gd.length; i++) {
+            if (!gd[i] || label[i] >= 0) continue;
+            const c = { x0: gw, y0: gh, x1: 0, y1: 0, n: 0 };
+            label[i] = comps.length; stack.push(i);
+            while (stack.length) {
+                const k = stack.pop();
+                const x = k % gw, y = (k / gw) | 0;
+                if (g[k]) {
+                    // batas wilayah diambil dari sel tinta asli, bukan hasil pelebaran
+                    c.n++;
+                    if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x;
+                    if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+                }
+                const nb = [k - 1, k + 1, k - gw, k + gw];
+                for (const q of nb) {
+                    if (q < 0 || q >= gd.length) continue;
+                    if ((q === k - 1 && x === 0) || (q === k + 1 && x === gw - 1)) continue;
+                    if (gd[q] && label[q] < 0) { label[q] = comps.length; stack.push(q); }
+                }
+            }
+            comps.push(c);
+        }
+        const out = [];
+        comps.forEach(c => {
+            const bw = (c.x1 - c.x0 + 1) * cell, bh = (c.y1 - c.y0 + 1) * cell;
+            if (bw < w * 0.08 || c.n < 25) return;                            // garis pendek / noda kecil
+            const box = { x0: Math.max(0, c.x0 * cell), y0: Math.max(0, c.y0 * cell), x1: Math.min(w, (c.x1 + 1) * cell), y1: Math.min(h, (c.y1 + 1) * cell) };
+            if (bh < h * 0.055) {
+                // kotak judul tipis: teks di dalamnya sering terlewat OCR halaman penuh -> baca ulang terpisah
+                if (bh >= h * 0.018 && bw >= w * 0.25 && box.y0 > h * 0.12 && box.y1 < h * 0.88) {
+                    const inside = wordBoxes.filter(b => b.x0 >= box.x0 - 4 && b.x1 <= box.x1 + 4 && b.y0 >= box.y0 - 4 && b.y1 <= box.y1 + 4).length;
+                    if (inside < 6) out.push(Object.assign(box, { kind: 'banner' }));
+                }
+                return;
+            }
+            // kepadatan teks di dalam wilayah: tabel bergaris padat teks, bagan tidak
+            let wordArea = 0, words = 0;
+            wordBoxes.forEach(b => {
+                const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+                if (cx >= box.x0 && cx <= box.x1 && cy >= box.y0 && cy <= box.y1) { wordArea += (b.x1 - b.x0) * (b.y1 - b.y0); words++; }
+            });
+            const ratio = wordArea / ((box.x1 - box.x0) * (box.y1 - box.y0));
+            if (words >= 12 && ratio > 0.16) return;                              // tabel atau blok teks berbingkai
+            box.kind = 'figure';
+            out.push(box);
+        });
+        // gabungkan wilayah yang saling menempel
+        let merged = true;
+        while (merged) {
+            merged = false;
+            for (let i = 0; i < out.length && !merged; i++) for (let j = i + 1; j < out.length && !merged; j++) {
+                const a = out[i], b = out[j], m = cell * 3;
+                if (a.kind === b.kind && a.x0 - m < b.x1 && b.x0 - m < a.x1 && a.y0 - m < b.y1 && b.y0 - m < a.y1) {
+                    out[i] = { kind: a.kind, x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
+                    out.splice(j, 1); merged = true;
+                }
+            }
+        }
+        return out;
     }
 
     /* ------------------------------------------------------------------ */
@@ -396,11 +580,36 @@
             L.items.sort((a, b) => a.x - b.x);
             L.segs = buildSegments(L);
             if (!L.segs.length) { L.empty = true; L.text = ''; continue; }
+            L.segs = mergeLetterSpaced(L.segs, L.size);
+            L.leader = L.items.some(it => it.tocNum);
+            L.boxed = L.items.some(it => it.boxed);
             L.x0 = L.segs[0].x0;
             L.x1 = L.segs[L.segs.length - 1].x1;
             L.text = L.segs.map(s => s.text).join('\t');
         }
         return lines.filter(L => !L.empty && L.text.trim().length > 0).sort((a, b) => a.y - b.y);
+    }
+
+    /** Judul berspasi huruf ("B A B   I I") terpecah jadi banyak segmen 1 huruf: satukan kembali. */
+    function mergeLetterSpaced(segs, size) {
+        if (segs.length < 4) return segs;
+        const short = segs.filter(sg => sg.text.replace(/\s/g, '').length <= 2).length;
+        if (short < segs.length * 0.6) return segs;
+        const gaps = [];
+        for (let i = 1; i < segs.length; i++) gaps.push(segs[i].x0 - segs[i - 1].x1);
+        const med = median(gaps);
+        const merged = { x0: segs[0].x0, x1: segs[segs.length - 1].x1, runs: [], text: '' };
+        segs.forEach((sg, i) => {
+            if (i > 0 && gaps[i - 1] > Math.max(med * 1.8, size * 0.9)) {
+                merged.runs.push(Object.assign({}, sg.runs[0], { text: ' ' }));
+            }
+            sg.runs.forEach(r => {
+                const last = merged.runs[merged.runs.length - 1];
+                if (last && styleKey(last) === styleKey(r)) last.text += r.text; else merged.runs.push(Object.assign({}, r));
+            });
+        });
+        merged.text = merged.runs.map(r => r.text).join('');
+        return [merged];
     }
 
     function buildSegments(L) {
@@ -443,13 +652,14 @@
         const used = new Array(lines.length).fill(false);
         let i = 0;
         while (i < lines.length) {
-            if (lines[i].segs.length < 2) { i++; continue; }
+            if (lines[i].segs.length < 2 || lines[i].leader) { i++; continue; }
             // perluas ke bawah: baris multi-segmen, atau baris 1 segmen yang rapat (lanjutan sel)
             let j = i;
             while (j + 1 < lines.length) {
                 const cur = lines[j], nx = lines[j + 1];
                 const gapY = nx.y - cur.y;
                 if (gapY > Math.max(cur.size, nx.size) * 3.4) break;
+                if (nx.leader) break;
                 if (nx.segs.length >= 2) { j++; continue; }
                 if (gapY <= nx.size * 1.45 && nx.x0 > ctx.leftMargin - 2 && nx.x1 < cur.x1 + 2) { j++; continue; }
                 break;
@@ -602,6 +812,19 @@
     // ---- paragraf ----
     function lineRuns(line, joiner) {
         const runs = [];
+        if (line.leader) {
+            // gabung semua segmen teks, lalu satu tab ke nomor halaman
+            const segs = line.segs.slice();
+            const numSeg = /^\d{1,4}$/.test(segs[segs.length - 1].text.trim()) ? segs.pop() : null;
+            segs.forEach((s, idx) => s.runs.forEach((r, ri) => {
+                const last = runs[runs.length - 1];
+                const t = (idx > 0 && ri === 0 ? ' ' : '') + r.text;
+                if (last && styleKey(last) === styleKey(r)) last.text += t; else runs.push(Object.assign({}, r, { text: t }));
+            }));
+            const base = runs.length ? runs[runs.length - 1] : { family: 'Arial', size: line.size };
+            runs.push(Object.assign({}, base, { text: '\t' + (numSeg ? numSeg.text.trim() : ''), bold: false, italic: false, link: null }));
+            return runs;
+        }
         line.segs.forEach((s, idx) => {
             if (idx > 0) runs.push({ text: '\t', family: s.runs[0].family, size: s.runs[0].size, bold: false, italic: false, link: null });
             s.runs.forEach(r => {
@@ -657,7 +880,7 @@
             const isHead = !list && headCandidate;
 
             let continues = false;
-            if (cur && !list) {
+            if (cur && !list && !L.leader && !cur.leader && !L.boxed && !cur.boxed) {
                 const gapY = L.y - cur.lastY;
                 const typical = ctx.linePitch && ctx.linePitch < L.size * 2.6 ? ctx.linePitch * 1.25 : 0;
                 const limit = cur.pitch ? Math.max(cur.pitch * 1.3, L.size * 1.55) : Math.max(L.size * 1.75, typical);
@@ -708,6 +931,8 @@
                 runs = lineRuns(L);
                 if (isHead) block.heading = true;
             }
+            if (L.leader) block.leader = true;
+            if (L.boxed) { block.boxed = true; block.keepNext = true; }
             block.runs = runs.length ? runs : [{ text: '', family: ctx.bodyFamily, size: L.size, bold: false, italic: false, link: null }];
             block.x0 = L.x0;
             block.x1 = L.x1;
@@ -768,8 +993,14 @@
         // spasi
         const pitch = b.pitch || 0;
         b.lineMult = pitch ? clamp(Math.round(pitch / (b.size * LINE_FACTOR) * 20) / 20, 0.85, 2.6) : 1;
-        const prevAdvance = b.prevPitch || b.size * LINE_FACTOR;
+        if (ctx.ocr) {
+            // Hasil OCR: font asli tidak diketahui, jadi pakai tinggi baris persis seperti di halaman asli
+            const typical = ctx.linePitch && ctx.linePitch > b.size * 1.05 && ctx.linePitch < b.size * 2.6 ? ctx.linePitch : b.size * 1.2;
+            b.exactLine = Math.max(b.size * 1.1, pitch || typical);
+        }
+        const prevAdvance = b.prevPitch || (ctx.ocr && ctx.linePitch ? ctx.linePitch : b.size * LINE_FACTOR);
         b.spaceBefore = b.gapBefore ? clamp(b.gapBefore - prevAdvance, 0, 72) : 0;
+        if (b.exactLine) b.spaceBefore = b.gapBefore ? clamp(b.gapBefore - b.exactLine, 0, 72) : 0;
         if (b.spaceBefore < 1.5) b.spaceBefore = 0;
         if (b.heading) b.keepNext = true;
     }
@@ -887,33 +1118,62 @@
         options = Object.assign({ pageBreaks: true, removeHeaderFooter: true, includeImages: true }, options || {});
         const stats = { paragraphs: 0, headings: 0, lists: 0, tables: 0, images: 0, scannedPages: 0 };
 
+        // Halaman OCR: samakan ukuran teks isi ke ukuran yang paling umum di seluruh dokumen
+        const ocrPagesRaw = rawPages.filter(rp => rp.ocr);
+        if (ocrPagesRaw.length >= 2) {
+            const wts = new Map();
+            ocrPagesRaw.forEach(rp => rp.items.forEach(it => { if (!it.boxed && !it.tocNum) wts.set(it.size, (wts.get(it.size) || 0) + it.str.length); }));
+            let gmode = 0, best = -1;
+            wts.forEach((wv, sz) => { if (wv > best) { best = wv; gmode = sz; } });
+            if (gmode) ocrPagesRaw.forEach(rp => rp.items.forEach(it => { if (it.size >= gmode * 0.75 && it.size <= gmode * 1.3) it.size = gmode; }));
+        }
+
         // baris per halaman
         const pageLines = rawPages.map(rp => buildLines(rp.items));
 
         // header / footer berulang + nomor halaman
         if (options.removeHeaderFooter && rawPages.length > 1) {
+            const TOP = 0.12, BOT = 0.9;
+            // halaman scan: kop surat/buku biasanya lebih tinggi, pakai pita atas yang lebih lebar
+            const inBand = (L, H, pi) => L.y < H * (rawPages[pi] && rawPages[pi].ocr ? 0.19 : TOP) || L.y > H * BOT;
+            const looseKey = t => t.toLowerCase().replace(/[^a-z]/g, '').slice(0, 14);
             const counts = new Map();
             pageLines.forEach((lines, pi) => {
                 const seen = new Set();
                 lines.forEach(L => {
-                    const H = rawPages[pi].H;
-                    if (L.y < H * 0.09 || L.y > H * 0.91) {
-                        const k = normalizeHF(L.text);
-                        if (k && !seen.has(k)) { seen.add(k); counts.set(k, (counts.get(k) || 0) + 1); }
-                    }
+                    if (!inBand(L, rawPages[pi].H, pi)) return;
+                    [normalizeHF(L.text), 'L:' + looseKey(L.text)].forEach(k => {
+                        if (k.length > 3 && !seen.has(k)) { seen.add(k); counts.set(k, (counts.get(k) || 0) + 1); }
+                    });
                 });
             });
-            const need = Math.max(2, Math.ceil(rawPages.length * 0.5));
+            const need = Math.max(2, Math.ceil(rawPages.length * 0.3));
             pageLines.forEach((lines, pi) => {
                 const H = rawPages[pi].H;
                 pageLines[pi] = lines.filter(L => {
-                    if (!(L.y < H * 0.09 || L.y > H * 0.91)) return true;
+                    // sisa derau OCR (mis. logo terbaca "D") di mana pun di halaman
+                    if (rawPages[pi].ocr && L.text.replace(/[^A-Za-z0-9]/g, '').length <= 1) return false;
+                    if (!inBand(L, H, pi)) return true;
+                    if (rawPages[pi].ocr && L.text.replace(/[^A-Za-z0-9]/g, '').length <= 2) return false;
                     const k = normalizeHF(L.text);
-                    if (/^(halaman|hal\.?|page|h\.)?\s*#\s*(\/|dari|of)?\s*#?$/.test(k)) return false;
+                    if (/^(halaman|hal\.?|page|h\.)?\s*:?\s*#\s*(\/|dari|of)?\s*#?$/.test(k)) return false;
                     if (/^[-–—\s]*#[-–—\s]*$/.test(k)) return false;
-                    return (counts.get(k) || 0) < need;
+                    const lk = 'L:' + looseKey(L.text);
+                    return (counts.get(k) || 0) < need && (lk.length <= 5 || (counts.get(lk) || 0) < need);
                 });
             });
+        }
+
+        // Gambar yang muncul di posisi & ukuran sama pada banyak halaman = logo/kop header-footer
+        if (options.removeHeaderFooter && rawPages.length > 2) {
+            const sig = im => [Math.round(im.box.y / 12), Math.round(im.box.h / 12), Math.round((im.box.x + im.box.w) / 40)].join(',');
+            const cnt = new Map();
+            rawPages.forEach(rp => {
+                const seen = new Set();
+                (rp.images || []).forEach(im => { const k = sig(im); if (!seen.has(k)) { seen.add(k); cnt.set(k, (cnt.get(k) || 0) + 1); } });
+            });
+            const needImg = Math.max(3, Math.ceil(rawPages.length * 0.3));
+            rawPages.forEach(rp => { if (rp.images) rp.images = rp.images.filter(im => (cnt.get(sig(im)) || 0) < needImg); });
         }
 
         // statistik global
@@ -957,6 +1217,7 @@
             }
             const linePitch = pitches.length >= 3 ? modeOf(pitches, 0.5) : 0;
             const ctx = {
+                ocr: !!rp.ocr,
                 linePitch,
                 hrules: rp.hrules || [], vrules: rp.vrules || [],
                 pageW: W, pageH: H, bodySize, bodyFamily,
@@ -1063,6 +1324,26 @@
             pagesOut.push({ W, H, blocks, margins, ctx, scanned });
         });
 
+        // Margin seragam untuk halaman berukuran sama (mengurangi section break yang tidak perlu)
+        const groupsBySize = new Map();
+        pagesOut.forEach(pg => {
+            if (pg.scanned) return;
+            const k = Math.round(pg.W) + 'x' + Math.round(pg.H);
+            if (!groupsBySize.has(k)) groupsBySize.set(k, []);
+            groupsBySize.get(k).push(pg);
+        });
+        groupsBySize.forEach(list => {
+            if (list.length < 2) return;
+            ['left', 'right', 'top', 'bottom'].forEach(side => {
+                const vals = list.map(pg => pg.margins[side]);
+                const med = median(vals);
+                list.forEach(pg => {
+                    // sisi kiri/kanan: pakai median, kecuali halaman ini jelas berbeda (> 36 pt)
+                    if (Math.abs(pg.margins[side] - med) <= 36 || side === 'top' || side === 'bottom') pg.margins[side] = med;
+                });
+            });
+        });
+
         return { pages: pagesOut, bodySize, bodyFamily, options, stats };
     }
 
@@ -1111,15 +1392,24 @@
             const numId = ctx.numberingFor(b.list);
             ppr += `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>`;
         }
-        if (b.borderTop || b.borderBottom) {
+        if (b.boxed) {
+            ppr += '<w:pBdr>' + ['top', 'left', 'bottom', 'right'].map(sd => `<w:${sd} w:val="single" w:sz="6" w:space="2" w:color="000000"/>`).join('') + '</w:pBdr>';
+        } else if (b.borderTop || b.borderBottom) {
             ppr += '<w:pBdr>' +
                 (b.borderTop ? `<w:top w:val="single" w:sz="${b.borderTop}" w:space="4" w:color="000000"/>` : '') +
                 (b.borderBottom ? `<w:bottom w:val="single" w:sz="${b.borderBottom}" w:space="4" w:color="000000"/>` : '') +
                 '</w:pBdr>';
         }
+        if (b.leader && extra.textW) {
+            ppr += `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${twips(extra.textW - 2)}"/></w:tabs>`;
+        }
         const before = twips(b.spaceBefore || 0);
-        const line = Math.round((b.lineMult || 1) * 240);
-        ppr += `<w:spacing w:before="${before}" w:after="0" w:line="${line}" w:lineRule="auto"/>`;
+        if (b.exactLine) {
+            ppr += `<w:spacing w:before="${before}" w:after="0" w:line="${twips(b.exactLine)}" w:lineRule="exact"/>`;
+        } else {
+            const line = Math.round((b.lineMult || 1) * 240);
+            ppr += `<w:spacing w:before="${before}" w:after="0" w:line="${line}" w:lineRule="auto"/>`;
+        }
         const ind = [];
         if (b.indentLeft || b.hanging || b.firstLine) {
             ind.push(`w:left="${twips(b.indentLeft)}"`);
@@ -1264,7 +1554,7 @@
             for (const b of page.blocks) {
                 if (b.type === 'para') {
                     if (b.runs.length === 1 && !b.runs[0].text.trim()) continue;
-                    body += paraXml(b, ctxBase, { pageBreakBefore: pendingBreak });
+                    body += paraXml(b, ctxBase, { pageBreakBefore: pendingBreak, textW });
                     pendingBreak = false;
                 } else if (b.type === 'table') {
                     if (pendingBreak) emitBreakParagraph();
@@ -1365,5 +1655,5 @@
         return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
     }
 
-    return { collectPage, buildModel, buildDocx, buildLines, detectTables, ocrToItems, normalizeFontName, detectListMarker };
+    return { collectPage, buildModel, buildDocx, buildLines, detectTables, ocrToItems, ocrQuality, findFigureRegions, normalizeFontName, detectListMarker };
 });

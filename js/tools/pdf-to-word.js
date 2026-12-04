@@ -24,6 +24,7 @@
     let originalFile = null;
     let busy = false;
     let cancelled = false;
+    let hooksImages = true;  // sertakan bagan/gambar dari halaman scan
 
     const tick = () => new Promise(r => setTimeout(r, 0));   // beri kesempatan browser menggambar ulang
 
@@ -215,13 +216,15 @@
     }
 
     // ---- OCR ----
-    let ocrScheduler = null;
+    // Kumpulan worker Tesseract (mode segmentasi otomatis) + satu worker mode "blok tunggal"
+    // yang dipakai ulang bila hasil mode otomatis buruk (mis. daftar isi bertitik-titik).
+    let ocrPool = null;      // { workers: [...], free: [...], waiters: [...], single: Promise<worker>|null }
     let ocrInit = null;
     let ocrFailed = false;   // gagal memuat OCR sekali: jangan coba lagi di tiap halaman
 
     function loadScript(src) {
         return new Promise((resolve, reject) => {
-            if (document.querySelector(`script[src="${src}"]`) && window.Tesseract) return resolve();
+            if (window.Tesseract) return resolve();
             const s = document.createElement('script');
             s.src = src; s.async = true;
             s.onload = resolve;
@@ -236,42 +239,132 @@
         return cores >= 4 && mem >= 4 ? 2 : 1;
     }
 
+    function newWorker(psm) {
+        return Tesseract.createWorker(OCR_LANGS, 1, { workerPath: TESSERACT_WORKER, corePath: TESSERACT_CORE })
+            .then(async w => { if (psm) await w.setParameters({ tessedit_pageseg_mode: psm }); return w; });
+    }
+
     function getOcr() {
         if (!ocrInit) {
             ocrInit = (async () => {
                 setProgress(null, 'Menyiapkan OCR (unduh data bahasa sekali saja)...');
                 await loadScript(TESSERACT_URL);
-                const scheduler = Tesseract.createScheduler();
                 const n = workerCount();
-                for (let i = 0; i < n; i++) {
-                    const w = await Tesseract.createWorker(OCR_LANGS, 1, { workerPath: TESSERACT_WORKER, corePath: TESSERACT_CORE });
-                    scheduler.addWorker(w);
-                }
-                ocrScheduler = scheduler;
-                return scheduler;
+                const workers = [];
+                for (let i = 0; i < n; i++) workers.push(await newWorker(null));
+                ocrPool = { workers, free: workers.slice(), waiters: [], single: null };
+                return ocrPool;
             })();
             ocrInit.catch(err => { ocrFailed = true; console.warn('OCR tidak tersedia:', err); });
         }
         return ocrInit;
     }
 
+    function acquire(pool) {
+        if (pool.free.length) return Promise.resolve(pool.free.pop());
+        return new Promise(res => pool.waiters.push(res));
+    }
+    function release(pool, w) {
+        if (pool.closed) return;
+        const next = pool.waiters.shift();
+        if (next) next(w); else pool.free.push(w);
+    }
+
     async function stopOcr() {
-        const s = ocrScheduler;
-        ocrScheduler = null; ocrInit = null;
-        if (s) { try { await s.terminate(); } catch (e) { /* abaikan */ } }
+        const pool = ocrPool;
+        ocrPool = null; ocrInit = null;
+        if (!pool) return;
+        pool.closed = true;
+        pool.waiters.splice(0).forEach(res => res(null));   // halaman yang menunggu worker berhenti menunggu
+        const all = pool.workers.slice();
+        if (pool.single) { try { all.push(await pool.single); } catch (e) { /* abaikan */ } }
+        await Promise.all(all.map(w => w.terminate().catch(() => {})));
+    }
+
+    function wordBoxes(data) {
+        const boxes = [];
+        (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => (l.words || []).forEach(w => boxes.push(w.bbox)))));
+        return boxes;
+    }
+
+    function cropCanvas(src, r) {
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(r.x1 - r.x0)); c.height = Math.max(1, Math.round(r.y1 - r.y0));
+        c.getContext('2d').drawImage(src, r.x0, r.y0, c.width, c.height, 0, 0, c.width, c.height);
+        return c;
     }
 
     async function ocrPage(page, W, H) {
         if (ocrFailed) return null;
-        const scheduler = await getOcr();
-        if (cancelled) return null;
+        const pool = await getOcr();
+        if (cancelled || !pool) return null;
         let canvas = null;
+        const worker = await acquire(pool);
+        if (!worker || pool.closed) return null;
         try {
             const scale = Math.min(OCR_SCALE, 2400 / Math.max(W, H));
             canvas = await renderToCanvas(page, scale);
-            const { data } = await scheduler.addJob('recognize', canvas, {}, { blocks: true });
-            return PdfToWordCore.ocrToItems(data, 1 / scale);
-        } finally { releaseCanvas(canvas); }
+            const k = 1 / scale;
+            let { data } = await worker.recognize(canvas, {}, { blocks: true });
+
+            // hasil buruk (banyak baris pendek / titik-titik daftar isi): coba mode blok tunggal
+            const q = PdfToWordCore.ocrQuality(data);
+            if (q.needsRetry && !cancelled) {
+                if (!pool.single) pool.single = newWorker('6');
+                const single = await pool.single;
+                const d2 = (await single.recognize(canvas, {}, { blocks: true })).data;
+                if (PdfToWordCore.ocrQuality(d2).good >= q.good * 0.9) data = d2;
+            }
+
+            // bagan/gambar dan kotak judul dari piksel halaman
+            const ctx = canvas.getContext('2d');
+            const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            const gray = new Uint8Array(canvas.width * canvas.height);
+            for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (img[j] * 77 + img[j + 1] * 150 + img[j + 2] * 29) >> 8;
+            const found = PdfToWordCore.findFigureRegions(gray, canvas.width, canvas.height, wordBoxes(data));
+            const ch = canvas.height;
+            const regions = found.filter(r => r.kind === 'figure' && !(r.y1 < ch * 0.12 || r.y0 > ch * 0.9));
+            const banners = found.filter(r => r.kind === 'banner');
+
+            // teks di dalam kotak judul dibaca ulang khusus area kotak
+            const boxBlocks = [];
+            for (const bn of banners) {
+                const ins = 4;
+                const rect = { left: bn.x0 + ins, top: bn.y0 + ins, width: bn.x1 - bn.x0 - 2 * ins, height: bn.y1 - bn.y0 - 2 * ins };
+                if (rect.width < 20 || rect.height < 10) continue;
+                const d = (await worker.recognize(canvas, { rectangle: rect }, { blocks: true })).data;
+                boxBlocks.push(...(d.blocks || []));
+            }
+
+            const inside = (it, list) => list.some(r => {
+                const cx = (it.x + it.w / 2) / k, cy = (it.y - it.size * 0.3) / k;
+                return cx >= r.x0 && cx <= r.x1 && cy >= r.y0 && cy <= r.y1;
+            });
+            const boxedItems = PdfToWordCore.ocrToItems({ blocks: boxBlocks }, k, { boxed: true, normalizeSizes: false });
+            let items = PdfToWordCore.ocrToItems(data, k)
+                .filter(it => !(boxedItems.length && inside(it, banners)))
+                .filter(it => !inside(it, regions))
+                .concat(boxedItems);
+
+            const figures = [];
+            if (hooksImages) {
+                for (const r of regions) {
+                    const pad = 6;
+                    const b = { x0: Math.max(0, r.x0 - pad), y0: Math.max(0, r.y0 - pad), x1: Math.min(canvas.width, r.x1 + pad), y1: Math.min(ch, r.y1 + pad) };
+                    const crop = cropCanvas(canvas, b);
+                    try {
+                        figures.push({
+                            box: { x: b.x0 * k, y: b.y0 * k, w: (b.x1 - b.x0) * k, h: (b.y1 - b.y0) * k },
+                            enc: { bytes: await canvasBytes(crop, 'image/jpeg', 0.88), ext: 'jpg' }
+                        });
+                    } finally { releaseCanvas(crop); }
+                }
+            }
+            return { items, figures };
+        } finally {
+            release(pool, worker);
+            releaseCanvas(canvas);
+        }
     }
 
     // ---- konversi ----
@@ -286,6 +379,7 @@
             includeImages: $('optImages').checked,
             ocr: $('optOcr').checked
         };
+        hooksImages = options.includeImages;
 
         convertBtn.disabled = true;
         convertBtn.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Mengonversi...';
