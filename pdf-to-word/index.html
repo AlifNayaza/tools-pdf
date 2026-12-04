@@ -5,12 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://unpkg.com;
-        worker-src 'self' blob: https://cdnjs.cloudflare.com;
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
         style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
         font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
-        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com;
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
         base-uri 'self';
         form-action 'self';
     ">
@@ -46,7 +46,7 @@
                 <label for="pdfFile" class="file-label" id="dropArea">
                     <div class="file-label-icon"><i class="fas fa-file-pdf" aria-hidden="true"></i></div>
                     <span>Pilih File PDF</span>
-                    <small>Atau drag &amp; drop di sini &bull; Maks. 100MB</small>
+                    <small>Atau drag &amp; drop di sini &bull; Maks. 150MB</small>
                 </label>
                 <input type="file" id="pdfFile" accept=".pdf,application/pdf" hidden>
             </div>
@@ -71,8 +71,12 @@
                         <span><strong>Buang header, footer &amp; nomor halaman</strong><small>Teks yang berulang di tiap halaman tidak ikut masuk ke isi dokumen.</small></span>
                     </label>
                     <label class="option-row">
+                        <input type="checkbox" id="optOcr" checked>
+                        <span><strong>Kenali teks pada halaman scan (OCR)</strong><small>Untuk PDF hasil scan/foto. Teks dibaca otomatis (bahasa Indonesia &amp; Inggris) agar bisa diedit. Lebih lambat, sekitar 2–5 detik per halaman.</small></span>
+                    </label>
+                    <label class="option-row">
                         <input type="checkbox" id="optImages" checked>
-                        <span><strong>Sertakan gambar</strong><small>Halaman hasil scan dimasukkan sebagai gambar (tanpa pengenalan teks).</small></span>
+                        <span><strong>Sertakan gambar</strong><small>Gambar di dalam PDF ikut dimasukkan. Halaman scan yang teksnya tidak terbaca dimasukkan sebagai gambar.</small></span>
                     </label>
                 </fieldset>
             </div>
@@ -87,6 +91,7 @@
                 <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
                     <div class="progress-bar-fill" id="progressBarFill"></div>
                 </div>
+                <button type="button" id="cancelBtn" class="reset-btn" style="display:none;"><i class="fas fa-times" aria-hidden="true"></i> Batalkan</button>
             </div>
 
             <!-- Hasil -->

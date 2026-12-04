@@ -6,7 +6,7 @@
 //  - Pustaka CDN (pdf.js, dsb.) : cache-first di cache terpisah yang tidak ikut dihapus tiap rilis
 //    (URL-nya sudah memuat nomor versi, jadi aman disimpan lama)
 
-const VERSION = 'v42';
+const VERSION = 'v43';
 const STATIC_CACHE = 'pdf-tools-static-' + VERSION;
 const RUNTIME_CACHE = 'pdf-tools-cdn-v1';
 
@@ -54,6 +54,7 @@ const STATIC_ASSETS = [
 const CDN_HOSTS = [
   'cdnjs.cloudflare.com',
   'unpkg.com',
+  'cdn.jsdelivr.net',
   'fonts.googleapis.com',
   'fonts.gstatic.com'
 ];

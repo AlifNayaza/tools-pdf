@@ -1,21 +1,29 @@
 // js/tools/pdf-to-word.js - antarmuka konversi PDF -> Word (.docx)
-// Mesin konversi ada di pdf-to-word-core.js
+// Mesin konversi ada di pdf-to-word-core.js. OCR (Tesseract.js) dimuat hanya bila ada halaman scan.
 
 (function () {
     'use strict';
 
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.worker.min.js';
 
+    const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    const TESSERACT_WORKER = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js';
+    const TESSERACT_CORE = 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1';
+    const OCR_LANGS = 'ind+eng';
+    const OCR_SCALE = 2.5;          // ~180 dpi: cukup tajam untuk OCR, tetap ringan
+    const SCAN_SCALE = 2.0;         // ~144 dpi untuk halaman scan yang dimasukkan sebagai gambar
+
     const $ = id => document.getElementById(id);
     const pdfFileInput = $('pdfFile'), dropArea = $('dropArea'), convertBtn = $('convertBtn');
     const statusP = $('status'), progressBarFill = $('progressBarFill'), progressBar = $('progressBar');
     const step2 = $('step2'), fileInfo = $('fileInfo'), progressContainer = $('progressContainer'), resultInfo = $('resultInfo');
-    const downloadLink = $('downloadLink'), resetBtn = $('resetBtn'), retryBtn = $('retryBtn');
+    const downloadLink = $('downloadLink'), resetBtn = $('resetBtn'), retryBtn = $('retryBtn'), cancelBtn = $('cancelBtn');
 
-    const MAX_FILE_SIZE = 100 * 1024 * 1024;
-    const MAX_PAGES = 300;
+    const MAX_FILE_SIZE = 150 * 1024 * 1024;
+    const MAX_PAGES = 500;
     let originalFile = null;
     let busy = false;
+    let cancelled = false;
 
     const tick = () => new Promise(r => setTimeout(r, 0));   // beri kesempatan browser menggambar ulang
 
@@ -26,15 +34,26 @@
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     }
 
+    function formatDuration(sec) {
+        if (sec < 60) return `${Math.max(1, Math.round(sec))} detik`;
+        return `${Math.round(sec / 60)} menit`;
+    }
+
     function notify(type, msg) {
         if (window.Toast && window.Toast[type]) window.Toast[type](msg);
         else alert(msg);
     }
 
     function setProgress(pct, text) {
-        progressBarFill.style.width = pct + '%';
-        progressBar.setAttribute('aria-valuenow', String(Math.round(pct)));
+        if (pct != null) {
+            progressBarFill.style.width = pct + '%';
+            progressBar.setAttribute('aria-valuenow', String(Math.round(pct)));
+        }
         if (text) statusP.textContent = text;
+    }
+
+    function buttonLabel() {
+        convertBtn.innerHTML = '<i class="fas fa-file-word" aria-hidden="true"></i> Konversi ke Word';
     }
 
     function resetUI() {
@@ -44,7 +63,7 @@
         progressContainer.style.display = 'none';
         resultInfo.style.display = 'none';
         convertBtn.disabled = false;
-        convertBtn.innerHTML = '<i class="fas fa-file-word" aria-hidden="true"></i> Konversi ke Word';
+        buttonLabel();
         setProgress(0);
     }
 
@@ -61,7 +80,12 @@
     async function processFile(file) {
         let validation = validate(file);
         if (validation.valid && window.FileValidator && window.FileValidator.validateFile) {
-            try { validation = await window.FileValidator.validateFile(file); } catch (e) { /* pakai validasi dasar */ }
+            try {
+                const v = await window.FileValidator.validateFile(file);
+                // batas ukuran validator umum (100 MB) terlalu kecil untuk buku hasil scan: pakai batas alat ini
+                if (!v.valid && v.errors.every(e => /besar|size/i.test(e))) validation = { valid: true, errors: [] };
+                else validation = v;
+            } catch (e) { /* pakai validasi dasar */ }
         }
         if (!validation.valid) {
             notify('error', 'File tidak valid: ' + validation.errors.join(', '));
@@ -96,7 +120,7 @@
         }
     }
 
-    // ---- hooks gambar (butuh DOM/canvas) ----
+    // ---- gambar (butuh DOM/canvas) ----
     function imageToRGBA(img) {
         const w = img.width, h = img.height;
         const out = new Uint8ClampedArray(w * h * 4);
@@ -129,24 +153,22 @@
         });
     }
 
-    const imageCache = new Map();
+    function releaseCanvas(c) { if (c) { c.width = 0; c.height = 0; } }
+
     async function encodeImage(img) {
-        if (imageCache.has(img)) return imageCache.get(img);
-        let result = null;
+        let src = null, canvas = null;
         try {
-            let src;
+            src = document.createElement('canvas');
             if (img.bitmap) {
-                src = document.createElement('canvas');
                 src.width = img.bitmap.width; src.height = img.bitmap.height;
                 src.getContext('2d').drawImage(img.bitmap, 0, 0);
             } else {
-                src = document.createElement('canvas');
                 src.width = img.width; src.height = img.height;
                 src.getContext('2d').putImageData(imageToRGBA(img), 0, 0);
             }
             // perkecil gambar sangat besar agar file Word tidak membengkak
-            const MAX = 2400;
-            let canvas = src;
+            const MAX = 2000;
+            canvas = src;
             const longest = Math.max(src.width, src.height);
             if (longest > MAX) {
                 const f = MAX / longest;
@@ -156,75 +178,165 @@
                 cx.imageSmoothingQuality = 'high';
                 cx.drawImage(src, 0, 0, canvas.width, canvas.height);
             }
-            const px = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            const px = canvas.getContext('2d').getImageData(0, 0, Math.min(canvas.width, 400), Math.min(canvas.height, 400)).data;
             let hasAlpha = false;
-            for (let i = 3; i < px.length; i += 4 * 17) if (px[i] < 250) { hasAlpha = true; break; }
-            if (hasAlpha) result = { bytes: await canvasBytes(canvas, 'image/png'), ext: 'png' };
-            else result = { bytes: await canvasBytes(canvas, 'image/jpeg', 0.9), ext: 'jpg' };
+            for (let i = 3; i < px.length; i += 4 * 7) if (px[i] < 250) { hasAlpha = true; break; }
+            return hasAlpha
+                ? { bytes: await canvasBytes(canvas, 'image/png'), ext: 'png' }
+                : { bytes: await canvasBytes(canvas, 'image/jpeg', 0.85), ext: 'jpg' };
         } catch (e) {
             console.warn('Gambar dilewati:', e);
+            return null;
+        } finally {
+            if (canvas !== src) releaseCanvas(canvas);
+            releaseCanvas(src);
         }
-        imageCache.set(img, result);
-        return result;
+    }
+
+    async function renderToCanvas(page, scale) {
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        return canvas;
     }
 
     async function renderPage(page, W, H) {
+        let canvas = null;
         try {
-            const scale = Math.min(2.2, 2200 / Math.max(W, H));
-            const viewport = page.getViewport({ scale });
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({ canvasContext: ctx, viewport }).promise;
-            return { bytes: await canvasBytes(canvas, 'image/jpeg', 0.85), ext: 'jpg' };
+            canvas = await renderToCanvas(page, Math.min(SCAN_SCALE, 1800 / Math.max(W, H)));
+            return { bytes: await canvasBytes(canvas, 'image/jpeg', 0.8), ext: 'jpg' };
         } catch (e) {
             console.warn('Halaman scan gagal dirender:', e);
             return null;
+        } finally { releaseCanvas(canvas); }
+    }
+
+    // ---- OCR ----
+    let ocrScheduler = null;
+    let ocrInit = null;
+    let ocrFailed = false;   // gagal memuat OCR sekali: jangan coba lagi di tiap halaman
+
+    function loadScript(src) {
+        return new Promise((resolve, reject) => {
+            if (document.querySelector(`script[src="${src}"]`) && window.Tesseract) return resolve();
+            const s = document.createElement('script');
+            s.src = src; s.async = true;
+            s.onload = resolve;
+            s.onerror = () => reject(new Error('Gagal memuat modul OCR. Periksa koneksi internet.'));
+            document.head.appendChild(s);
+        });
+    }
+
+    function workerCount() {
+        const cores = navigator.hardwareConcurrency || 2;
+        const mem = navigator.deviceMemory || 4;
+        return cores >= 4 && mem >= 4 ? 2 : 1;
+    }
+
+    function getOcr() {
+        if (!ocrInit) {
+            ocrInit = (async () => {
+                setProgress(null, 'Menyiapkan OCR (unduh data bahasa sekali saja)...');
+                await loadScript(TESSERACT_URL);
+                const scheduler = Tesseract.createScheduler();
+                const n = workerCount();
+                for (let i = 0; i < n; i++) {
+                    const w = await Tesseract.createWorker(OCR_LANGS, 1, { workerPath: TESSERACT_WORKER, corePath: TESSERACT_CORE });
+                    scheduler.addWorker(w);
+                }
+                ocrScheduler = scheduler;
+                return scheduler;
+            })();
+            ocrInit.catch(err => { ocrFailed = true; console.warn('OCR tidak tersedia:', err); });
         }
+        return ocrInit;
+    }
+
+    async function stopOcr() {
+        const s = ocrScheduler;
+        ocrScheduler = null; ocrInit = null;
+        if (s) { try { await s.terminate(); } catch (e) { /* abaikan */ } }
+    }
+
+    async function ocrPage(page, W, H) {
+        if (ocrFailed) return null;
+        const scheduler = await getOcr();
+        if (cancelled) return null;
+        let canvas = null;
+        try {
+            const scale = Math.min(OCR_SCALE, 2400 / Math.max(W, H));
+            canvas = await renderToCanvas(page, scale);
+            const { data } = await scheduler.addJob('recognize', canvas, {}, { blocks: true });
+            return PdfToWordCore.ocrToItems(data, 1 / scale);
+        } finally { releaseCanvas(canvas); }
     }
 
     // ---- konversi ----
     async function convert() {
         if (!originalFile || busy) return;
         busy = true;
+        cancelled = false;
+        ocrFailed = false;
         const options = {
             pageBreaks: $('optPageBreaks').checked,
             removeHeaderFooter: $('optHeaderFooter').checked,
-            includeImages: $('optImages').checked
+            includeImages: $('optImages').checked,
+            ocr: $('optOcr').checked
         };
 
         convertBtn.disabled = true;
         convertBtn.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Mengonversi...';
         progressContainer.style.display = 'block';
+        cancelBtn.style.display = 'flex';
         statusP.style.color = '';
         setProgress(2, 'Membaca PDF...');
-        imageCache.clear();
 
+        let doc = null;
         try {
             const data = new Uint8Array(await originalFile.arrayBuffer());
-            const doc = await pdfjsLib.getDocument({ data, disableFontFace: true }).promise;
+            doc = await pdfjsLib.getDocument({ data, disableFontFace: true }).promise;
             const n = doc.numPages;
-            const raw = [];
-            for (let i = 1; i <= n; i++) {
-                setProgress(2 + (i / n) * 60, `Membaca halaman ${i} dari ${n}...`);
-                const page = await doc.getPage(i);
-                raw.push(await PdfToWordCore.collectPage(page, pdfjsLib, options.includeImages ? { encodeImage: true } : {}));
-                await tick();
-            }
+            const raw = new Array(n);
+            const hooks = {
+                encodeImage: options.includeImages ? encodeImage : null,
+                renderPage: options.includeImages ? renderPage : null,
+                ocrPage: options.ocr ? ocrPage : null
+            };
 
-            setProgress(66, 'Menyusun paragraf, daftar, dan tabel...');
+            // Halaman diproses beberapa sekaligus (sesuai jumlah worker OCR), hasil tetap urut
+            let next = 1, done = 0, ocrCount = 0;
+            const t0 = performance.now();
+            const concurrency = options.ocr ? workerCount() : 1;
+            const runner = async () => {
+                while (next <= n && !cancelled) {
+                    const i = next++;
+                    const page = await doc.getPage(i);
+                    const rp = await PdfToWordCore.collectPage(page, pdfjsLib, hooks);
+                    page.cleanup();
+                    raw[i - 1] = rp;
+                    done++;
+                    if (rp.ocr) ocrCount++;
+                    const elapsed = (performance.now() - t0) / 1000;
+                    const eta = done >= 3 ? ` · sisa ±${formatDuration(elapsed / done * (n - done))}` : '';
+                    const what = ocrCount ? `Membaca halaman ${done} dari ${n} (OCR ${ocrCount} halaman)` : `Membaca halaman ${done} dari ${n}`;
+                    setProgress(2 + (done / n) * 78, what + eta);
+                    await tick();
+                }
+            };
+            await Promise.all(Array.from({ length: Math.min(concurrency, n) }, runner));
+            if (cancelled) throw new Error('Dibatalkan');
+
+            setProgress(82, 'Menyusun paragraf, daftar, dan tabel...');
             await tick();
             const model = PdfToWordCore.buildModel(raw, options);
 
-            setProgress(78, 'Membuat file Word...');
+            setProgress(90, 'Membuat file Word...');
             await tick();
             const title = originalFile.name.replace(/\.pdf$/i, '');
-            const bytes = await PdfToWordCore.buildDocx(model, JSZip, {
-                title,
-                encodeImage: options.includeImages ? encodeImage : null,
-                renderPage: options.includeImages ? renderPage : null
-            });
+            const bytes = await PdfToWordCore.buildDocx(model, JSZip, { title });
             setProgress(100, 'Selesai');
 
             const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
@@ -243,14 +355,11 @@
             $('resSize').textContent = formatBytes(bytes.length);
 
             const notes = [];
-            const totalChars = raw.reduce((a, r) => a + r.charCount, 0);
-            if (totalChars < 20 * n && st.scannedPages === 0) {
-                notes.push('PDF ini hampir tidak berisi teks yang bisa dibaca. Kemungkinan hasil scan; fitur pengenalan teks (OCR) belum tersedia.');
-            }
-            if (st.scannedPages > 0) {
-                notes.push(`${st.scannedPages} halaman berupa gambar hasil scan dimasukkan sebagai gambar, bukan teks yang bisa diedit (belum ada OCR).`);
-            }
-            notes.push('Periksa hasilnya di Word. Warna teks, kotak teks, dan rumus tidak ikut dibawa.');
+            if (ocrFailed) notes.push('Modul OCR gagal dimuat (perlu koneksi internet saat pertama kali), jadi halaman scan dimasukkan sebagai gambar.');
+            if (st.ocrPages) notes.push(`${st.ocrPages} halaman hasil scan dibaca dengan OCR. Periksa ejaan, karena hasil OCR bisa keliru pada tulisan kecil, tabel, atau gambar.`);
+            if (st.scannedPages) notes.push(`${st.scannedPages} halaman hasil scan dimasukkan sebagai gambar${options.ocr ? ' karena teksnya tidak terbaca' : '. Centang "Kenali teks pada halaman scan" agar teksnya bisa diedit'}.`);
+            if (!st.paragraphs && !st.images) notes.push('Tidak ada teks atau gambar yang bisa diambil dari PDF ini.');
+            notes.push('Warna teks, kotak teks, dan rumus tidak ikut dibawa.');
             $('resNote').textContent = notes.join(' ');
 
             progressContainer.style.display = 'none';
@@ -259,17 +368,24 @@
             resultInfo.style.display = 'block';
             setTimeout(() => resultInfo.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
             notify('success', 'PDF berhasil diubah ke Word.');
-            doc.destroy();
         } catch (error) {
             console.error(error);
             const msg = /password/i.test(error.message) ? 'PDF diproteksi password' : error.message;
-            statusP.textContent = 'Error: ' + msg;
-            statusP.style.color = '#d10052';
-            notify('error', 'Gagal mengonversi: ' + msg);
+            if (cancelled) {
+                setProgress(0, 'Konversi dibatalkan.');
+                notify('info', 'Konversi dibatalkan.');
+            } else {
+                statusP.textContent = 'Error: ' + msg;
+                statusP.style.color = '#d10052';
+                notify('error', 'Gagal mengonversi: ' + msg);
+            }
             convertBtn.disabled = false;
             convertBtn.innerHTML = '<i class="fas fa-file-word" aria-hidden="true"></i> Coba lagi';
         } finally {
             busy = false;
+            cancelBtn.style.display = 'none';
+            await stopOcr();
+            if (doc) doc.destroy();
         }
     }
 
@@ -292,18 +408,26 @@
 
     convertBtn.addEventListener('click', convert);
 
+    cancelBtn.addEventListener('click', () => {
+        if (!busy) return;
+        cancelled = true;
+        setProgress(null, 'Membatalkan...');
+        stopOcr();
+    });
+
     retryBtn.addEventListener('click', () => {
         if (!originalFile) return;
         resultInfo.style.display = 'none';
         step2.style.display = 'block';
         convertBtn.style.display = 'flex';
         convertBtn.disabled = false;
-        convertBtn.innerHTML = '<i class="fas fa-file-word" aria-hidden="true"></i> Konversi ke Word';
+        buttonLabel();
         setProgress(0);
         step2.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
 
     resetBtn.addEventListener('click', () => {
+        if (busy) return;
         resetUI();
         pdfFileInput.value = '';
         originalFile = null;

@@ -103,6 +103,20 @@
     /* 1. Ambil data mentah satu halaman dari PDF.js                       */
     /* ------------------------------------------------------------------ */
 
+    /** Ambil objek gambar yang sudah didekode PDF.js; tunggu sebentar bila belum siap. */
+    function getImageObj(page, im) {
+        if (im.inline) return Promise.resolve(im.inline);
+        return new Promise(resolve => {
+            let done = false;
+            const finish = v => { if (!done) { done = true; resolve(v); } };
+            try {
+                if (page.objs.has(im.id)) return finish(page.objs.get(im.id));
+                page.objs.get(im.id, finish);
+            } catch (e) { return finish(null); }
+            setTimeout(() => finish(null), 4000);
+        });
+    }
+
     async function collectPage(page, pdfjsLib, hooks) {
         hooks = hooks || {};
         const viewport = page.getViewport({ scale: 1 });
@@ -170,9 +184,11 @@
             if (l) it.link = l.url;
         }
 
-        // Gambar (dengan posisi dari CTM)
+        // Gambar (dengan posisi dari CTM). Posisi selalu dihitung (dipakai untuk deteksi halaman scan);
+        // data gambar langsung dienkode per halaman agar memori tidak menumpuk pada PDF ratusan halaman.
         const images = [];
-        if (opList && hooks.encodeImage) {
+        let imageArea = 0;
+        if (opList) {
             let ctm = [1, 0, 0, 1, 0, 0];
             const stack = [];
             for (let i = 0; i < opList.fnArray.length; i++) {
@@ -180,7 +196,7 @@
                 if (fn === OPS.save) stack.push(ctm.slice());
                 else if (fn === OPS.restore) { if (stack.length) ctm = stack.pop(); }
                 else if (fn === OPS.transform) ctm = Util.transform(ctm, args);
-                else if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject || fn === OPS.paintInlineImageXObject) {
+                else if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageXObjectRepeat) {
                     const full = Util.transform(viewport.transform, ctm);
                     const xs = [], ys = [];
                     [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([u, v]) => {
@@ -192,16 +208,11 @@
                         w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys)
                     };
                     if (box.w < 12 || box.h < 12) continue;
-                    let imgObj = null;
-                    try {
-                        if (fn === OPS.paintInlineImageXObject) imgObj = args[0];
-                        else if (page.objs.has(args[0])) imgObj = page.objs.get(args[0]);
-                    } catch (e) { /* belum tersedia */ }
-                    if (imgObj) images.push({ box, img: imgObj, id: fn === OPS.paintInlineImageXObject ? 'inline' + i : args[0] });
+                    imageArea += Math.min(box.w, W) * Math.min(box.h, H);
+                    images.push({ box, id: fn === OPS.paintInlineImageXObject ? null : args[0], inline: fn === OPS.paintInlineImageXObject ? args[0] : null });
                 }
             }
         }
-
         // Garis horizontal/vertikal (untuk garis pemisah dan bingkai tabel)
         const hrules = [], vrules = [];
         if (opList) {
@@ -262,8 +273,82 @@
             }
         }
 
-        const charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
-        return { W, H, items, images, hrules, vrules, charCount, page };
+        let charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
+        const imageCoverage = imageArea / (W * H);
+        let scanned = charCount < 15 && imageCoverage > 0.4;
+        let scanImage = null, ocr = false;
+
+        if (scanned && hooks.ocrPage) {
+            // Halaman scan: kenali teks (OCR) lalu perlakukan seperti halaman teks biasa
+            try {
+                const ocrItems = await hooks.ocrPage(page, W, H);
+                if (ocrItems && ocrItems.length) {
+                    items.push(...ocrItems);
+                    charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
+                    ocr = true;
+                    scanned = charCount < 15;
+                }
+            } catch (e) { /* OCR gagal: jatuh ke gambar halaman */ }
+        }
+
+        if (scanned && hooks.renderPage) {
+            // satu gambar besar menutupi halaman: pakai gambar asli, jika tidak render halaman
+            const big = images.filter(im => im.box.w * im.box.h > W * H * 0.85).sort((a, c) => c.box.w * c.box.h - a.box.w * a.box.h)[0];
+            if (big && hooks.encodeImage) {
+                const obj = await getImageObj(page, big);
+                if (obj) scanImage = await hooks.encodeImage(obj);
+            }
+            if (!scanImage) scanImage = await hooks.renderPage(page, W, H);
+        }
+
+        // Gambar biasa (bukan halaman scan, bukan latar penuh di bawah teks hasil OCR)
+        const outImages = [];
+        if (!scanned && hooks.encodeImage) {
+            for (const im of images) {
+                const area = im.box.w * im.box.h;
+                if (area > W * H * 0.8 && charCount > 40) continue;   // latar belakang / gambar scan di balik teks OCR
+                const obj = await getImageObj(page, im);
+                if (!obj) continue;
+                const enc = await hooks.encodeImage(obj);
+                if (enc) outImages.push({ box: im.box, enc });
+            }
+        }
+
+        return { W, H, items, images: outImages, hrules, vrules, charCount, scanned, scanImage, ocr, imageCoverage };
+    }
+
+    /**
+     * Ubah hasil Tesseract (opsi blocks: true) menjadi item teks yang sama bentuknya dengan item PDF.js.
+     * k = faktor piksel gambar -> poin halaman.
+     */
+    function ocrToItems(data, k, opts) {
+        opts = opts || {};
+        const minConf = opts.minConfidence != null ? opts.minConfidence : 35;
+        const family = opts.family || 'Arial';
+        const items = [];
+        (data && data.blocks || []).forEach(block => (block.paragraphs || []).forEach(par => (par.lines || []).forEach(line => {
+            const words = (line.words || []).filter(w => w.text && w.text.trim() && (w.confidence == null || w.confidence >= minConf));
+            if (!words.length) return;
+            const lb = line.bbox;
+            const ra = line.rowAttributes || {};
+            const rowH = ra.row_height || (lb.y1 - lb.y0);
+            // tinggi baris Tesseract (ascender + x-height + descender) kira-kira 0,92x ukuran font (dikalibrasi dari teks 12 pt)
+            const size = clamp(Math.round(rowH * k / 0.92 * 2) / 2, 5, 60);
+            const bl = line.baseline;
+            const baseAt = x => {
+                if (bl && bl.has_baseline !== false && bl.x1 !== bl.x0) return bl.y0 + (bl.y1 - bl.y0) * (x - bl.x0) / (bl.x1 - bl.x0);
+                return lb.y1 - (ra.descenders || rowH * 0.2);
+            };
+            words.forEach(w => {
+                const cx = (w.bbox.x0 + w.bbox.x1) / 2;
+                const x = w.bbox.x0 * k, wd = (w.bbox.x1 - w.bbox.x0) * k;
+                items.push({
+                    str: cleanText(w.text), x, y: baseAt(cx) * k, w: wd, x1: x + wd, size,
+                    family, bold: !!w.is_bold, italic: !!w.is_italic, link: null
+                });
+            });
+        })));
+        return items;
     }
 
     /* ------------------------------------------------------------------ */
@@ -574,10 +659,13 @@
             let continues = false;
             if (cur && !list) {
                 const gapY = L.y - cur.lastY;
-                const limit = cur.pitch ? Math.max(cur.pitch * 1.3, L.size * 1.55) : L.size * 1.75;
+                const typical = ctx.linePitch && ctx.linePitch < L.size * 2.6 ? ctx.linePitch * 1.25 : 0;
+                const limit = cur.pitch ? Math.max(cur.pitch * 1.3, L.size * 1.55) : Math.max(L.size * 1.75, typical);
                 const sameSize = Math.abs(L.size - cur.size) <= 1;
                 const leftRef = cur.list ? cur.list.textX : cur.contLeft;
-                const alignedLeft = Math.abs(L.x0 - leftRef) <= Math.max(8, L.size * 0.8);
+                let alignedLeft = Math.abs(L.x0 - leftRef) <= Math.max(8, L.size * 0.8);
+                // lanjutan butir daftar: baris menjorok di kanan penanda (posisi teks penanda kadang tidak terukur, mis. hasil OCR)
+                if (cur.list && !alignedLeft && cur.lines === 1 && L.x0 > cur.list.markerX + 3 && L.x0 <= cur.list.markerX + L.size * 4) alignedLeft = true;
                 // baris sebelumnya pendek -> paragraf berakhir
                 const prevShort = cur.lastX1 < ctx.rightMargin - Math.max(ctx.colWidth * 0.22, L.size * 3);
                 const kindOK = cur.heading ? (isHead && L.size === cur.size) : !isHead;
@@ -591,7 +679,10 @@
 
             if (continues) {
                 const gapY = L.y - cur.lastY;
-                if (cur.lines === 1) { cur.pitch = gapY; cur.contLeft = L.x0; }
+                if (cur.lines === 1) {
+                    cur.pitch = gapY; cur.contLeft = L.x0;
+                    if (cur.list && L.x0 > cur.list.textX + 2) cur.list.textX = L.x0;
+                }
                 appendRuns(cur.runs, lineRuns(L));
                 cur.lastY = L.y; cur.lastX1 = L.x1; cur.lines++; cur.rights.push(L.x1); cur.lefts.push(L.x0);
                 continue;
@@ -859,15 +950,22 @@
             const rightMargin = pageRights.length >= 4
                 ? Math.max(...pageRights.filter(r => r > leftMargin + 50))
                 : (docRight || W * 0.9);
+            const pitches = [];
+            for (let i = 1; i < lines.length; i++) {
+                const g = lines[i].y - lines[i - 1].y;
+                if (Math.abs(lines[i].size - lines[i - 1].size) <= 1 && g > lines[i].size * 0.9 && g < lines[i].size * 2.6) pitches.push(g);
+            }
+            const linePitch = pitches.length >= 3 ? modeOf(pitches, 0.5) : 0;
             const ctx = {
+                linePitch,
                 hrules: rp.hrules || [], vrules: rp.vrules || [],
                 pageW: W, pageH: H, bodySize, bodyFamily,
                 leftMargin: leftMargin || W * 0.1, rightMargin: rightMargin || W * 0.9,
                 colWidth: Math.max(50, (rightMargin || W * 0.9) - (leftMargin || W * 0.1))
             };
 
-            const scanned = options.includeImages !== false && rp.charCount < 15 && rp.images.length > 0 &&
-                rp.images.some(im => im.box.w * im.box.h > W * H * 0.4);
+            const scanned = !!rp.scanned && options.includeImages !== false;
+            if (rp.ocr) stats.ocrPages = (stats.ocrPages || 0) + 1;
             const blocks = [];
 
             if (scanned) {
@@ -884,7 +982,7 @@
                         const area = im.box.w * im.box.h;
                         // latar belakang penuh halaman di bawah teks: lewati
                         if (area > W * H * 0.8 && rp.charCount > 40) return;
-                        const blk = { type: 'image', top: im.box.y, y: im.box.y + im.box.h, box: im.box, img: im.img, id: im.id, rp };
+                        const blk = { type: 'image', top: im.box.y, y: im.box.y + im.box.h, box: im.box, enc: im.enc, rp };
                         const cx = im.box.x + im.box.w / 2, cy = im.box.y + im.box.h / 2;
                         let target = groups.length === 1 ? groups[0] : null;
                         if (!target) {
@@ -1172,8 +1270,8 @@
                     if (pendingBreak) emitBreakParagraph();
                     body += tableXml(b, ctxBase, page.margins, page.W);
                     body += '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>';
-                } else if (b.type === 'image' && hooks.encodeImage) {
-                    const enc = await hooks.encodeImage(b.img);
+                } else if (b.type === 'image') {
+                    const enc = b.enc;
                     if (!enc) continue;
                     let w = b.box.w, h = b.box.h;
                     if (w > textW) { h = h * textW / w; w = textW; }
@@ -1185,14 +1283,8 @@
                     }
                     body += imageXml({ bytes: enc.bytes, ext: enc.ext, wPt: w, hPt: h }, ctxBase, align);
                     model.stats.images++;
-                } else if (b.type === 'scanpage' && (hooks.renderPage || hooks.encodeImage)) {
-                    // Halaman hasil scan: pakai gambar aslinya bila satu gambar menutupi hampir seluruh halaman
-                    // (lebih tajam dan lebih kecil daripada merender ulang halaman), jika tidak render halaman.
-                    let enc = null;
-                    const big = (b.rp.images || []).filter(im => im.box.w * im.box.h > page.W * page.H * 0.85)
-                        .sort((a, c) => c.box.w * c.box.h - a.box.w * a.box.h)[0];
-                    if (big && hooks.encodeImage) enc = await hooks.encodeImage(big.img);
-                    if (!enc && hooks.renderPage) enc = await hooks.renderPage(b.rp.page, page.W, page.H);
+                } else if (b.type === 'scanpage') {
+                    const enc = b.rp.scanImage;
                     if (!enc) continue;
                     const maxW = page.W - 36, maxH = page.H - 36 - 8;
                     const f = Math.min(maxW / page.W, maxH / page.H);
@@ -1273,5 +1365,5 @@
         return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
     }
 
-    return { collectPage, buildModel, buildDocx, buildLines, detectTables, normalizeFontName, detectListMarker };
+    return { collectPage, buildModel, buildDocx, buildLines, detectTables, ocrToItems, normalizeFontName, detectListMarker };
 });
