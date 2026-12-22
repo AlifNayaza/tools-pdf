@@ -1,210 +1,98 @@
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.worker.min.js';
+// js/tools/pdf-to-long-image.js - sambung semua halaman PDF menjadi gambar vertikal
+(function () {
+    'use strict';
+    const { $, el, icon } = Kit;
+    const runBtn = $('runBtn');
+    // Banyak aplikasi (termasuk browser) menolak gambar yang lebih tinggi dari ini, jadi hasil dibagi otomatis
+    const MAX_H = 30000, MAX_AREA = 60e6;
+    let file = null, doc = null, sizes = [];
 
-const pdfFileInput = document.getElementById('pdfFile');
-const dropArea = document.getElementById('dropArea');
-const imageFormatSelect = document.getElementById('imageFormat');
-const convertBtn = document.getElementById('convertBtn');
-const statusP = document.getElementById('status');
-const progressBarFill = document.getElementById('progressBarFill');
-const downloadLink = document.getElementById('downloadLink');
-const resetBtn = document.getElementById('resetBtn');
-
-const fileInfoDiv = document.getElementById('fileInfo');
-const step2Div = document.getElementById('step2');
-const progressContainer = document.getElementById('progressContainer');
-const resultInfoDiv = document.getElementById('resultInfo');
-const resultLongImage = document.getElementById('resultLongImage');
-
-const fileNameSpan = document.getElementById('fileName');
-const filePagesSpan = document.getElementById('filePages');
-const longImageDimensionsSpan = document.getElementById('longImageDimensions');
-const longImageSizeSpan = document.getElementById('longImageSize');
-
-let originalFile = null;
-const MAX_FILE_SIZE = 100 * 1024 * 1024;
-
-function formatBytes(bytes, decimals = 2) {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-}
-
-function resetUI() {
-    convertBtn.style.display = 'none';
-    fileInfoDiv.style.display = 'none';
-    step2Div.style.display = 'none';
-    progressContainer.style.display = 'none';
-    resultInfoDiv.style.display = 'none';
-    convertBtn.disabled = false;
-    progressBarFill.style.width = '0%';
-}
-
-async function processFile(file) {
-    if (!file || file.type !== 'application/pdf') {
-        if (window.Toast) window.Toast.error('Pilih file PDF yang valid.');
-        return;
-    }
-
-    if (file.size > MAX_FILE_SIZE) {
-        if (window.Toast) window.Toast.error('Ukuran file melebihi batas maksimal (100MB).');
-        return;
-    }
-
-    originalFile = file;
-    resetUI();
-
-    fileNameSpan.textContent = originalFile.name;
-    fileInfoDiv.style.display = 'block';
-
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-        try {
-            const pdfData = new Uint8Array(e.target.result);
-            const pdfDoc = await pdfjsLib.getDocument({ data: pdfData }).promise;
-            filePagesSpan.textContent = pdfDoc.numPages;
-
-            step2Div.style.display = 'block';
-            convertBtn.style.display = 'flex';
-        } catch (err) {
-            filePagesSpan.textContent = 'Tidak dapat membaca';
-        }
-    };
-    reader.readAsArrayBuffer(originalFile);
-}
-
-['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => {
-    dropArea.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); });
-});
-
-['dragenter', 'dragover'].forEach(evt => dropArea.addEventListener(evt, () => dropArea.classList.add('drag-over')));
-['dragleave', 'drop'].forEach(evt => dropArea.addEventListener(evt, () => dropArea.classList.remove('drag-over')));
-
-dropArea.addEventListener('drop', (e) => {
-    if (e.dataTransfer.files.length > 0) processFile(e.dataTransfer.files[0]);
-});
-
-dropArea.addEventListener('click', () => pdfFileInput.click());
-
-pdfFileInput.addEventListener('change', (e) => {
-    if (e.target.files.length > 0) processFile(e.target.files[0]);
-});
-
-function handlePdfToLongImageReset() {
-    resetUI();
-    pdfFileInput.value = '';
-    originalFile = null;
-    resultLongImage.src = '';
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-window.handlePdfToLongImageReset = handlePdfToLongImageReset;
-
-if (resetBtn) {
-    resetBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        handlePdfToLongImageReset();
+    const flow = Kit.flow({
+        kind: 'pdf',
+        async onFiles([f]) {
+            const d = await Kit.openPdf(f);
+            clear();
+            file = f; doc = d; sizes = [];
+            for (let i = 1; i <= d.numPages; i++) {
+                const v = (await d.getPage(i)).getViewport({ scale: 1 });
+                sizes.push({ w: v.width, h: v.height });
+            }
+            flow.fileBar(f.name, `${d.numPages} halaman · ${Kit.formatBytes(f.size)}`);
+            update();
+            flow.setStage('setup');
+        },
+        onReset: clear
     });
-}
 
-convertBtn.addEventListener('click', async () => {
-    if (!originalFile) return;
+    function clear() { if (doc) doc.destroy(); doc = file = null; }
 
-    const format = imageFormatSelect.value;
-
-    convertBtn.disabled = true;
-    convertBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Menggabungkan...';
-    progressContainer.style.display = 'block';
-
-    try {
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            const pdfData = new Uint8Array(e.target.result);
-            const pdfDoc = await pdfjsLib.getDocument({ data: pdfData }).promise;
-            const numPages = pdfDoc.numPages;
-
-            const scale = 1.5;
-            const pageCanvases = [];
-            let totalHeight = 0;
-            let maxWidth = 0;
-
-            for (let i = 1; i <= numPages; i++) {
-                const progress = (i / numPages) * 70;
-                statusP.textContent = `Rendering halaman ${i} dari ${numPages}...`;
-                progressBarFill.style.width = `${progress}%`;
-
-                const page = await pdfDoc.getPage(i);
-                const viewport = page.getViewport({ scale: scale });
-
-                const canvas = document.createElement('canvas');
-                const ctx = canvas.getContext('2d');
-                canvas.width = Math.floor(viewport.width);
-                canvas.height = Math.floor(viewport.height);
-
-                await page.render({ canvasContext: ctx, viewport: viewport }).promise;
-
-                pageCanvases.push(canvas);
-                totalHeight += canvas.height;
-                if (canvas.width > maxWidth) maxWidth = canvas.width;
-            }
-
-            statusP.textContent = 'Menyusun ke dalam 1 gambar vertikal...';
-            progressBarFill.style.width = '85%';
-
-            const masterCanvas = document.createElement('canvas');
-            const masterCtx = masterCanvas.getContext('2d');
-            masterCanvas.width = maxWidth;
-            masterCanvas.height = totalHeight;
-
-            // Fill white background for JPEG
-            if (format === 'jpeg') {
-                masterCtx.fillStyle = '#FFFFFF';
-                masterCtx.fillRect(0, 0, masterCanvas.width, masterCanvas.height);
-            }
-
-            let currentY = 0;
-            for (let c = 0; c < pageCanvases.length; c++) {
-                const cv = pageCanvases[c];
-                const xOffset = (maxWidth - cv.width) / 2;
-                masterCtx.drawImage(cv, xOffset, currentY);
-                currentY += cv.height;
-            }
-
-            progressBarFill.style.width = '95%';
-
-            const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
-            masterCanvas.toBlob((blob) => {
-                progressBarFill.style.width = '100%';
-                progressContainer.style.display = 'none';
-                step2Div.style.display = 'none';
-                convertBtn.style.display = 'none';
-                resultInfoDiv.style.display = 'block';
-
-                setTimeout(() => {
-                    resultInfoDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }, 50);
-
-                longImageDimensionsSpan.textContent = `${masterCanvas.width} × ${masterCanvas.height} px`;
-                longImageSizeSpan.textContent = formatBytes(blob.size);
-
-                const dataUrl = masterCanvas.toDataURL(mimeType, 0.9);
-                resultLongImage.src = dataUrl;
-
-                const url = URL.createObjectURL(blob);
-                downloadLink.href = url;
-                downloadLink.download = `${originalFile.name.replace('.pdf', '')}-long-image.${format}`;
-
-                convertBtn.disabled = false;
-                convertBtn.innerHTML = '<i class="fas fa-scroll"></i> Gabung Jadi Gambar Panjang';
-
-                if (window.Toast) window.Toast.success('Halaman PDF berhasil digabung menjadi gambar.');
-            }, mimeType, 0.9);
-        };
-        reader.readAsArrayBuffer(originalFile);
-    } catch (err) {
-        if (window.Toast) window.Toast.error('Gagal membuat gambar panjang: ' + err.message);
-        convertBtn.disabled = false;
-        convertBtn.innerHTML = '<i class="fas fa-scroll"></i> Coba Lagi';
+    /** Bagi halaman menjadi beberapa gambar yang masih aman dibuka. */
+    function plan() {
+        const width = +Kit.radio('width'), gap = +Kit.radio('gap');
+        const maxH = Math.min(MAX_H, Math.floor(MAX_AREA / width));
+        const parts = [];
+        let cur = null;
+        sizes.forEach((s, i) => {
+            const h = Math.min(maxH, Math.round(s.h * width / s.w));
+            if (!cur || cur.h + gap + h > maxH) parts.push(cur = { pages: [], h: 0 });
+            if (cur.pages.length) cur.h += gap;
+            cur.pages.push({ n: i + 1, y: cur.h, h });
+            cur.h += h;
+        });
+        return { width, parts };
     }
-});
+
+    function update() {
+        if (!doc) return;
+        const { width, parts } = plan();
+        $('planHint').textContent = parts.length === 1
+            ? `Hasil: 1 gambar, ${Kit.formatNumber(width)} × ${Kit.formatNumber(parts[0].h)} piksel.`
+            : `Hasil: ${parts.length} gambar berurutan. PDF ini terlalu panjang untuk satu gambar yang bisa dibuka di semua aplikasi.`;
+        runBtn.lastElementChild.textContent = parts.length === 1 ? 'Buat gambar panjang' : `Buat ${parts.length} gambar panjang`;
+    }
+    ['width', 'gap', 'format'].forEach(n => Kit.onRadio(n, update));
+
+    runBtn.addEventListener('click', () => flow.run('Menyiapkan...', async ctx => {
+        const png = Kit.radio('format') === 'png';
+        const { width, parts } = plan();
+        const base = Kit.baseName(file.name), files = [], views = [];
+        let done = 0;
+        for (let p = 0; p < parts.length; p++) {
+            const part = parts[p];
+            const master = Kit.canvas(width, part.h, '#ffffff');
+            const mctx = master.getContext('2d');
+            for (const pg of part.pages) {
+                ctx.progress((done / sizes.length) * 95, `Menyusun halaman ${pg.n} dari ${sizes.length}...`);
+                await ctx.tick();
+                const page = await doc.getPage(pg.n);
+                const c = await Kit.renderPage(page, width / sizes[pg.n - 1].w);
+                mctx.drawImage(c, 0, pg.y, width, pg.h);
+                c.width = c.height = 0;
+                page.cleanup();
+                done++;
+            }
+            ctx.progress((done / sizes.length) * 95, 'Menyimpan gambar...');
+            await ctx.tick();
+            const blob = await Kit.toBlob(master, png ? 'image/png' : 'image/jpeg', 0.9);
+            master.width = master.height = 0;
+            const f = { blob, name: `${base} (panjang${parts.length > 1 ? ' ' + (p + 1) : ''}).${png ? 'png' : 'jpg'}` };
+            files.push(f);
+            const first = part.pages[0].n, last = part.pages[part.pages.length - 1].n;
+            views.push(el('figure', { class: 'long-view' },
+                el('figcaption', {}, el('strong', {}, parts.length > 1 ? `Gambar ${p + 1}: halaman ${first}-${last}` : 'Pratinjau'),
+                    el('span', {}, `${Kit.formatNumber(width)} × ${Kit.formatNumber(part.h)} piksel · ${Kit.formatBytes(blob.size)}`),
+                    parts.length > 1 ? el('button', { type: 'button', class: 'btn btn-sm', onclick: () => Kit.download(f.blob, f.name) }, icon('fa-download'), 'Unduh') : null),
+                el('div', { class: 'long-scroll', tabindex: '0', role: 'group', 'aria-label': 'Gulir untuk melihat seluruh gambar' },
+                    el('img', { src: URL.createObjectURL(blob), alt: `Halaman ${first} sampai ${last} disambung vertikal`, loading: 'lazy' }))));
+        }
+        flow.result({
+            title: files.length === 1 ? 'Gambar panjang sudah jadi' : `${files.length} gambar panjang sudah jadi`,
+            lead: `${sizes.length} halaman disambung dari atas ke bawah.`,
+            stats: [['Halaman', String(sizes.length)], ['Lebar', `${Kit.formatNumber(width)} px`], ['Total ukuran', Kit.formatBytes(files.reduce((n, f) => n + f.blob.size, 0))]],
+            files, zipName: `${base} (panjang).zip`,
+            label: files.length === 1 ? 'Unduh gambar panjang' : null,
+            body: el('div', {}, views),
+            restart: 'Sambung PDF lain'
+        });
+    }));
+})();

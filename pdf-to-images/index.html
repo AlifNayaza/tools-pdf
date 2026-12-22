@@ -3,126 +3,100 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <!-- Content Security Policy - Mencegah XSS attacks -->
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://unpkg.com;
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
         style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
-        font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
-        connect-src 'self';
-        frame-ancestors 'none';
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        frame-src 'self' blob:;
+        object-src 'none';
         base-uri 'self';
         form-action 'self';
     ">
-
-    <!-- Mencegah clickjacking -->
-    <meta http-equiv="X-Frame-Options" content="DENY">
-
-    <!-- Mencegah MIME type sniffing -->
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
-
-    <!-- XSS Protection -->
-    <meta http-equiv="X-XSS-Protection" content="1; mode=block">
-
-    <!-- Referrer Policy -->
     <meta name="referrer" content="no-referrer-when-downgrade">
-
-    <!-- Permissions Policy -->
-    <meta http-equiv="Permissions-Policy" content="
-        geolocation=(),
-        microphone=(),
-        camera=(),
-        payment=(),
-        usb=(),
-        magnetometer=(),
-        gyroscope=(),
-        accelerometer=()
-    ">
-    <title>PDF KE GAMBAR 📷</title>
+    <title>PDF ke Gambar | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Ubah halaman PDF menjadi gambar JPG atau PNG beresolusi tinggi, langsung di browser.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
     <canvas id="backgroundCanvas"></canvas>
-    <!-- Navbar akan di-inject otomatis oleh navbar.js -->
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> KEMBALI</a>
-            <h1>PDF KE GAMBAR 📷</h1>
-            <p>Ekstrak halaman PDF menjadi gambar.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-images" aria-hidden="true"></i></span> PDF ke Gambar</h1>
+            <p>Ubah setiap halaman PDF menjadi gambar JPG atau PNG.</p>
         </header>
-        <main class="card-body">
-            <div class="step" id="step1">
-                <label for="pdfFile" class="file-label" id="dropArea">
-                    <i class="fas fa-file-pdf"></i>
-                    <span>PILIH FILE PDF</span>
-                    <small>MAX 100MB</small>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="upload">Pilih file</li><li data-stage="setup">Atur gambar</li><li data-stage="result">Unduh</li></ol>
+
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 1. Pilih file -->
+            <section class="stage" id="stageUpload" aria-label="Pilih file">
+                <input type="file" id="fileInput" class="sr-only" accept=".pdf,application/pdf">
+                <label for="fileInput" class="dropzone" id="dropArea">
+                    <span class="dropzone-icon"><i class="fas fa-file-pdf" aria-hidden="true"></i></span>
+                    <strong class="pointer-only">Tarik file PDF ke sini, atau</strong>
+                    <span class="btn btn-primary btn-lg"><i class="fas fa-folder-open" aria-hidden="true"></i> Pilih file PDF</span>
+                    <small>Satu file PDF, maksimal 100 MB.<span class="pointer-only"> Bisa juga tempel dengan Ctrl+V.</span></small>
                 </label>
-                <input type="file" id="pdfFile" accept=".pdf" hidden>
-            </div>
-            <div class="file-info" id="fileInfo" style="display: none;">
-                <p><strong>NAMA FILE:</strong> <span id="fileName"></span></p>
-                <p><strong>UKURAN:</strong> <span id="fileSize"></span></p>
-                <p><strong>HALAMAN:</strong> <span id="filePages"></span></p>
-            </div>
-            <div class="step" id="step2" style="display: none;">
-                <label for="imageFormat"><i class="fas fa-image"></i> FORMAT GAMBAR</label>
-                <select id="imageFormat" style="margin-bottom: 15px;">
-                    <option value="png">PNG (Kualitas Tinggi)</option>
-                    <option value="jpeg">JPEG (Ukuran Kecil)</option>
-                </select>
-                <label for="quality"><i class="fas fa-sliders-h"></i> KUALITAS OUTPUT</label>
-                <div class="quality-slider">
-                    <input type="range" id="quality" min="1" max="3" step="1" value="2">
-                    <span id="qualityValue">Sedang</span>
+                <p class="privacy"><i class="fas fa-lock" aria-hidden="true"></i> File diproses di perangkat Anda dan tidak diunggah ke server.</p>
+            </section>
+            <div class="file-bar" id="fileBar" hidden></div>
+            <!-- 2. Atur -->
+            <section class="stage" id="stageSetup" aria-label="Atur" hidden>
+                <fieldset class="field">
+                    <legend>Format gambar</legend>
+                    <div class="choices choices-2">
+                        <label class="choice"><input type="radio" name="format" value="jpg" checked><span><strong>JPG <em>Disarankan</em></strong><small>Ukuran kecil, cocok untuk dibagikan.</small></span></label>
+                        <label class="choice"><input type="radio" name="format" value="png"><span><strong>PNG</strong><small>Paling tajam, ukuran file lebih besar.</small></span></label>
+                    </div>
+                </fieldset>
+                <fieldset class="field">
+                    <legend>Ketajaman</legend>
+                    <div class="choices choices-3">
+                        <label class="choice"><input type="radio" name="dpi" value="96"><span><strong>Layar</strong><small>96 DPI, untuk chat dan web.</small></span></label>
+                        <label class="choice"><input type="radio" name="dpi" value="150" checked><span><strong>Jelas <em>Disarankan</em></strong><small>150 DPI, nyaman dibaca dan diperbesar.</small></span></label>
+                        <label class="choice"><input type="radio" name="dpi" value="300"><span><strong>Cetak</strong><small>300 DPI, untuk dicetak.</small></span></label>
+                    </div>
+                </fieldset>
+                <p class="hint" id="sizeHint" aria-live="polite"></p>
+                <div class="field">
+                    <label for="pagesInput">Halaman <span class="optional">(opsional)</span></label>
+                    <input type="text" id="pagesInput" class="input" placeholder="Semua halaman" autocomplete="off" aria-describedby="pagesHint">
+                    <p class="hint" id="pagesHint" aria-live="polite"></p>
                 </div>
-                <small style="color: #666; font-size: 12px;">Rendah (1x) • Sedang (2x) • Tinggi (3x)</small>
-            </div>
-            <button id="convertBtn" style="display: none;">
-                <i class="fas fa-images"></i> KONVERSI KE GAMBAR
-            </button>
-            <div class="progress-container" id="progressContainer" style="display: none;">
-                <p id="status">MENGONVERSI...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
+                <div class="action-bar">
+                    <button type="button" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-images" aria-hidden="true"></i> <span>Ubah ke gambar</span></button>
                 </div>
-            </div>
-            <div id="previewContainer" style="display: none; margin-top: 20px;">
-                <h3>PREVIEW HASIL</h3>
-                <div id="imageResultList" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 15px; margin-top: 15px; max-height: 400px; overflow-y: auto;"></div>
-            </div>
-            <div class="result-info" id="resultInfo" style="display: none;">
-                <h2>KONVERSI SELESAI</h2>
-                <div class="stats">
-                    <p>FILE ASLI: <strong id="originalName"></strong></p>
-                    <p>GAMBAR DIBUAT: <strong id="imageCount"></strong></p>
-                </div>
-                <div style="display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; margin-top: 10px;">
-                    <button id="downloadOneByOneBtn" class="download-link" style="cursor: pointer; flex: 1; min-width: 200px;">
-                        <i class="fas fa-images"></i> UNDUH SATU PER SATU
-                    </button>
-                    <button id="downloadAllBtn" class="download-link" style="cursor: pointer; flex: 1; min-width: 200px;">
-                        <i class="fas fa-file-archive"></i> UNDUH SEMUA (ZIP)
-                    </button>
-                </div>
-                <p id="downloadProgress" style="display:none; margin-top: 10px; font-size: 13px; color: #555; text-align: center;"></p>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handlePdfToImagesReset && window.handlePdfToImagesReset()"><i class="fas fa-redo"></i> KONVERSI PDF LAIN</button>
-            </div>
+            </section>
+
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
+
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
-    
-    <!-- Load scripts -->
+
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script defer src="../js/shared/security.js"></script>
@@ -131,6 +105,7 @@
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
     <script defer src="../js/tools/pdf-to-images.js"></script>
 </body>
 </html>

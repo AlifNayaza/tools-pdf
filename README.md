@@ -100,77 +100,53 @@ Jika proyek Anda terhubung ke repository Git (GitHub/GitLab):
 
 ---
 
-## 🛠️ Fitur Utama Tools (13-in-1 Suite)
+## 🛠️ Fitur Utama (13 alat)
 
-1. **⚡ Kompres PDF** — Mengecilkan ukuran PDF dengan mengoptimalkan gambar di dalamnya (3 tingkat: Ringan, Seimbang, Maksimal). Teks dan vektor tidak di-rasterisasi.
-2. **📑 Gabung PDF** — Menggabungkan beberapa file PDF menjadi satu file utuh dengan fitur drag & drop urutan.
-3. **✂️ Pisah PDF** — Memisahkan halaman PDF berdasarkan rentang atau pilihan halaman individual (output berupa ZIP).
-4. **🔄 Putar / Rotasi PDF** — Memperbaiki orientasi halaman PDF yang miring/terbalik (90°, 180°, 270°) per halaman atau serentak.
-5. **📷 PDF ke Gambar** — Ekstrak halaman PDF menjadi gambar JPG/PNG resolusi tinggi.
-6. **📄 Gambar ke PDF** — Konversi banyak gambar menjadi satu dokumen PDF dengan pilihan ukuran halaman (A4, Letter, Fit).
-7. **🖼️ Kompres Gambar** — Kompresi gambar JPG dan PNG dengan pengaturan slider kualitas interaktif.
-8. **📐 Ubah Ukuran Gambar** — Ubah dimensi piksel atau rasio aspek foto dengan preset instan (Pas Foto, Sosmed, Full HD).
-9. **🔄 Konversi Format Gambar** — Konversi instan antar format `WEBP ↔ PNG ↔ JPG ↔ SVG`.
-10. **📄 PDF ke Teks & MD** — Ekstrak isi tulisan dari file PDF per halaman ke file `.txt` atau Markdown (`.md`).
-11. **📜 PDF ke Gambar Panjang** — Menggabungkan semua halaman PDF menjadi 1 file gambar vertikal panjang (Infografis/Katalog).
-12. **🌐 HTML / Rich Text ke PDF** — Meng-export catatan Rich Text atau kode HTML menjadi dokumen PDF A4.
-13. **📝 PDF ke Word** — Mengubah PDF menjadi `.docx` yang rapi dan bisa diedit: judul, paragraf, daftar bernomor/berbutir, tabel, gambar, tautan, garis pemisah, dan ukuran halaman (termasuk lanskap). Halaman hasil scan dimasukkan sebagai gambar (belum ada OCR). Mesin konversi ada di `js/tools/pdf-to-word-core.js` dan tidak bergantung pada DOM.
+Semua alat memakai alur yang sama: **pilih file → atur → unduh**. File bisa dipilih, ditarik ke halaman, atau ditempel dengan Ctrl+V.
+
+1. **Kompres PDF**: mengecilkan gambar di dalam PDF (Ringan, Seimbang, Maksimal). Teks tetap berupa teks.
+2. **Gabung PDF**: menyatukan beberapa PDF, urutan diatur dengan seret atau tombol naik/turun.
+3. **Pisah PDF**: mengambil halaman lewat klik gambar halaman atau mengetik rentang. Hasil satu PDF, per rentang, atau per halaman.
+4. **Putar PDF**: memutar halaman satu per satu atau semuanya.
+5. **PDF ke Word**: `.docx` yang bisa diedit (judul, paragraf, daftar, tabel, gambar), termasuk OCR untuk hasil scan.
+6. **PDF ke Gambar**: JPG atau PNG, 96/150/300 DPI.
+7. **PDF ke Gambar Panjang**: semua halaman disambung; dokumen sangat panjang dibagi otomatis menjadi beberapa gambar.
+8. **PDF ke Teks**: teks per paragraf ke `.txt` atau Markdown.
+9. **Gambar ke PDF**: A4, F4, Letter, atau mengikuti ukuran gambar. Arah foto dari HP dibetulkan otomatis.
+10. **Tulisan & HTML ke PDF**: editor seperti Word atau kode HTML. Hasilnya PDF berisi teks asli, atau "Persis tampilan" untuk desain rumit.
+11. **Kompres Gambar**: banyak gambar sekaligus, dengan pembanding sebelum dan sesudah.
+12. **Ubah Ukuran Gambar**: piksel, persen, atau ukuran siap pakai (pas foto, media sosial).
+13. **Konversi Format Gambar**: ke JPG, PNG, atau WEBP, termasuk dari SVG.
 
 ---
 
-## 📁 Struktur Proyek (Terorganisir)
+## 📁 Struktur Proyek
 
 ```
 Tools PDF/
-├── index.html              # Halaman utama (daftar 13 alat dengan pencarian dan filter kategori)
-├── README.md               # Dokumentasi proyek
-├── netlify.toml            # Konfigurasi deployment & redirects Netlify
-├── manifest.json           # PWA Web App Manifest
-├── icon.svg                # PWA Vector Icon
-├── sw.js                   # Service Worker Offline Pre-caching (v32)
+├── index.html              # Beranda: daftar alat, pencarian, kategori
+├── <nama-alat>/index.html  # Satu folder per alat (13 folder)
 ├── css/
-│   └── style.css           # Styling utama & design system
+│   ├── style.css           # Warna dasar, beranda, navbar, footer
+│   └── tool.css            # Semua halaman alat
 ├── js/
-│   ├── shared/             # Skrip bersama/shared modules
-│   │   ├── canvas-animation.js # Background animasi partikel
-│   │   ├── file-validator.js   # Validasi file & magic bytes
-│   │   ├── navbar.js           # Injection & logika navbar
-│   │   ├── pwa.js              # Registrasi SW & Install prompt
-│   │   ├── security.js         # Security & Global Clipboard Paste (Ctrl+V)
-│   │   └── toast.js            # Toast Notification Neo-Brutalist
-│   └── tools/              # Logika spesifik per tool (12 Tools)
-│       ├── html-to-pdf.js
-│       ├── image-compressor.js
-│       ├── image-format-converter.js
-│       ├── image-resizer.js
-│       ├── image-to-pdf.js
-│       ├── pdf-compressor.js
-│       ├── pdf-merge.js
-│       ├── pdf-rotate.js
-│       ├── pdf-split.js
-│       ├── pdf-to-images.js
-│       ├── pdf-to-long-image.js
-│       └── pdf-to-text.js
-├── html-to-pdf/
-├── image-compressor/
-├── image-format-converter/
-├── image-resizer/
-├── image-to-pdf/
-├── pdf-compressor/
-├── pdf-merge/
-├── pdf-rotate/
-├── pdf-split/
-├── pdf-to-images/
-├── pdf-to-long-image/
-└── pdf-to-text/
+│   ├── shared/
+│   │   ├── kit.js          # Alur bersama: pilih file, langkah, proses, batal, hasil, unduh
+│   │   ├── navbar.js       # Navbar dan mode gelap
+│   │   ├── tool-ui.js      # Tautan alat terkait
+│   │   ├── canvas-animation.js, pwa.js, security.js, toast.js
+│   └── tools/              # Satu skrip per alat, ditambah pdf-to-word-core.js
+├── sw.js                   # Service worker (naikkan VERSION setiap ada perubahan)
+├── manifest.json, icon.svg # PWA
+└── netlify.toml            # Header dan redirect Netlify
 ```
 
 ---
 
 ## 🔐 Keamanan & Privasi
 
-- **Client-Side Processing**: Seluruh pemrosesan PDF dan gambar dilakukan 100% di browser pengguna (menggunakan `pdf-lib`, `pdf.js`, `mammoth.js`, `SheetJS`, dan Canvas API). File Anda **tidak pernah diunggah ke server mana pun**.
-- **Security Protections**: Dilengkapi dengan `security.js` dan `file-validator.js` untuk proteksi input, MIME type check, magic bytes check, serta proteksi XSS/Clickjacking.
+- Semua file diproses di browser pengguna (`pdf-lib`, `pdf.js`, `tesseract.js`, `pdfmake`, Canvas). Tidak ada file yang diunggah.
+- Kode HTML dari pengguna ditampilkan di iframe tertutup (sandbox), jadi skrip di dalamnya tidak dijalankan.
 
 ---
 

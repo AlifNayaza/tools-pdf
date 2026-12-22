@@ -1,315 +1,110 @@
-// js/tools/image-resizer.js - Image Resizer Tool
-const imageFileInput = document.getElementById('imageFile');
-const dropArea = document.getElementById('dropArea');
-const fileInfoDiv = document.getElementById('fileInfo');
-const previewArea = document.getElementById('previewArea');
-const imagePreview = document.getElementById('imagePreview');
-const step2Div = document.getElementById('step2');
+// js/tools/image-resizer.js - ubah ukuran gambar dengan pratinjau langsung
+(function () {
+    'use strict';
+    const { $, el, icon } = Kit;
+    const wIn = $('widthInput'), hIn = $('heightInput'), lock = $('lockRatio'), runBtn = $('runBtn');
+    const MAX = 10000;
+    let file = null, img = null;
 
-const resizeWidthInput = document.getElementById('resizeWidth');
-const resizeHeightInput = document.getElementById('resizeHeight');
-const ratioLockBtn = document.getElementById('ratioLockBtn');
-const outputFormatSelect = document.getElementById('outputFormat');
-const resizeBtn = document.getElementById('resizeBtn');
-
-const progressContainer = document.getElementById('progressContainer');
-const progressBarFill = document.getElementById('progressBarFill');
-const statusP = document.getElementById('status');
-
-const resultInfoDiv = document.getElementById('resultInfo');
-const resultImage = document.getElementById('resultImage');
-const downloadLink = document.getElementById('downloadLink');
-const copyImageBtn = document.getElementById('copyImageBtn');
-const resetBtn = document.getElementById('resetBtn');
-
-const fileNameSpan = document.getElementById('fileName');
-const fileSizeSpan = document.getElementById('fileSize');
-const originalDimensionsSpan = document.getElementById('originalDimensions');
-const resOrigDimSpan = document.getElementById('resOrigDim');
-const resNewDimSpan = document.getElementById('resNewDim');
-const resNewSizeSpan = document.getElementById('resNewSize');
-
-let originalFile = null;
-let originalImage = null;
-let isRatioLocked = true;
-let currentBlobResult = null;
-const MAX_FILE_SIZE = 50 * 1024 * 1024;
-
-function formatBytes(bytes, decimals = 2) {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-}
-
-function resetUI() {
-    fileInfoDiv.style.display = 'none';
-    previewArea.style.display = 'none';
-    step2Div.style.display = 'none';
-    progressContainer.style.display = 'none';
-    resultInfoDiv.style.display = 'none';
-    imagePreview.src = '';
-    resultImage.src = '';
-    originalFile = null;
-    originalImage = null;
-    currentBlobResult = null;
-    progressBarFill.style.width = '0%';
-    if (imageFileInput) imageFileInput.value = '';
-}
-
-window.handleImageResizerReset = function() {
-    resetUI();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-};
-
-if (resetBtn) {
-    resetBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        window.handleImageResizerReset();
+    const flow = Kit.flow({
+        kind: 'image', maxMB: 50,
+        async onFiles([f]) {
+            const next = await Kit.loadImage(f);
+            if (img) img.release();
+            img = next; file = f;
+            flow.fileBar(f.name, `${img.w} × ${img.h} piksel · ${Kit.formatBytes(f.size)}`);
+            lock.checked = true;
+            set(img.w, img.h);
+            flow.setStage('setup');
+        },
+        onReset() { if (img) img.release(); img = file = null; }
     });
-}
 
-// Drag & Drop
-['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-    dropArea.addEventListener(eventName, (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-    }, false);
-});
+    const val = i => Math.round(Number(i.value));
+    const valid = n => n >= 1 && n <= MAX;
 
-['dragenter', 'dragover'].forEach(eventName => {
-    dropArea.addEventListener(eventName, () => dropArea.classList.add('drag-over'), false);
-});
-
-['dragleave', 'drop'].forEach(eventName => {
-    dropArea.addEventListener(eventName, () => dropArea.classList.remove('drag-over'), false);
-});
-
-dropArea.addEventListener('drop', (e) => {
-    const files = e.dataTransfer.files;
-    if (files.length > 0) processFile(files[0]);
-}, false);
-
-dropArea.addEventListener('click', () => imageFileInput.click());
-
-imageFileInput.addEventListener('change', (e) => {
-    if (e.target.files.length > 0) processFile(e.target.files[0]);
-});
-
-function processFile(file) {
-    if (!file || !file.type.startsWith('image/')) {
-        if (window.Toast) window.Toast.error('Pilih file gambar yang valid (JPG, PNG, WEBP).');
-        return;
+    function set(w, h, chip) {
+        wIn.value = Math.max(1, Math.round(w));
+        hIn.value = Math.max(1, Math.round(h));
+        document.querySelectorAll('[data-size],[data-percent]').forEach(b => b.setAttribute('aria-pressed', String(b === chip)));
+        update();
     }
 
-    if (file.size > MAX_FILE_SIZE) {
-        if (window.Toast) window.Toast.error('Ukuran file melebihi batas maksimal (50MB).');
-        return;
+    wIn.addEventListener('input', () => { if (lock.checked && val(wIn)) hIn.value = Math.max(1, Math.round(val(wIn) * img.h / img.w)); typed(); });
+    hIn.addEventListener('input', () => { if (lock.checked && val(hIn)) wIn.value = Math.max(1, Math.round(val(hIn) * img.w / img.h)); typed(); });
+    lock.addEventListener('change', () => { if (lock.checked) set(val(wIn) || img.w, (val(wIn) || img.w) * img.h / img.w); else update(); });
+    function typed() { document.querySelectorAll('[data-size],[data-percent]').forEach(b => b.setAttribute('aria-pressed', 'false')); update(); }
+
+    document.querySelectorAll('[data-percent]').forEach(b => b.addEventListener('click', () => {
+        lock.checked = true;
+        set(img.w * b.dataset.percent / 100, img.h * b.dataset.percent / 100, b);
+    }));
+    document.querySelectorAll('[data-size]').forEach(b => b.addEventListener('click', () => {
+        const [w, h] = b.dataset.size.split('x').map(Number);
+        lock.checked = false;            // ukuran jadi punya rasio sendiri
+        set(w, h, b);
+    }));
+    ['fit', 'format'].forEach(n => Kit.onRadio(n, update));
+    $('formatSelect').addEventListener('change', update);
+
+    /** Hitung area sumber (s) dan tujuan (d) sesuai cara penyesuaian. */
+    function layout(w, h, mode) {
+        const full = { x: 0, y: 0, w: img.w, h: img.h };
+        if (mode === 'stretch') return { s: full, d: { x: 0, y: 0, w, h } };
+        if (mode === 'pad') {
+            const k = Math.min(w / img.w, h / img.h), dw = img.w * k, dh = img.h * k;
+            return { s: full, d: { x: (w - dw) / 2, y: (h - dh) / 2, w: dw, h: dh } };
+        }
+        const k = Math.max(w / img.w, h / img.h), sw = w / k, sh = h / k;
+        return { s: { x: (img.w - sw) / 2, y: (img.h - sh) / 2, w: sw, h: sh }, d: { x: 0, y: 0, w, h } };
     }
 
-    originalFile = file;
-    fileNameSpan.textContent = file.name;
-    fileSizeSpan.textContent = formatBytes(file.size);
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-            originalImage = img;
-            originalDimensionsSpan.textContent = `${img.width} × ${img.height} px`;
-            
-            resizeWidthInput.value = img.width;
-            resizeHeightInput.value = img.height;
-
-            imagePreview.src = e.target.result;
-            fileInfoDiv.style.display = 'block';
-            previewArea.style.display = 'block';
-            step2Div.style.display = 'block';
-
-            if (window.Toast) window.Toast.success('Gambar berhasil dimuat.');
-        };
-        img.onerror = () => {
-            if (window.Toast) window.Toast.error('Gagal memuat format gambar.');
-        };
-        img.src = e.target.result;
+    const outType = () => {
+        const f = $('formatSelect').value;
+        return f !== 'same' ? f : ['image/png', 'image/webp'].includes(file.type) ? file.type : 'image/jpeg';
     };
-    reader.readAsDataURL(file);
-}
 
-// Aspect Ratio Toggle
-ratioLockBtn.addEventListener('click', () => {
-    isRatioLocked = !isRatioLocked;
-    if (isRatioLocked) {
-        ratioLockBtn.classList.add('active');
-        ratioLockBtn.innerHTML = '<i class="fas fa-lock"></i> KUNCI RASIO ASPEK (ASPECT RATIO)';
-    } else {
-        ratioLockBtn.classList.remove('active');
-        ratioLockBtn.innerHTML = '<i class="fas fa-unlock"></i> RASIO BEBAS (TIDAK TERKUNCI)';
-    }
-});
-
-// Dimension inputs sync
-resizeWidthInput.addEventListener('input', () => {
-    if (!originalImage || !isRatioLocked) return;
-    const w = parseInt(resizeWidthInput.value, 10);
-    if (w > 0 && originalImage.width > 0) {
-        const ratio = originalImage.height / originalImage.width;
-        resizeHeightInput.value = Math.round(w * ratio);
-    }
-});
-
-resizeHeightInput.addEventListener('input', () => {
-    if (!originalImage || !isRatioLocked) return;
-    const h = parseInt(resizeHeightInput.value, 10);
-    if (h > 0 && originalImage.height > 0) {
-        const ratio = originalImage.width / originalImage.height;
-        resizeWidthInput.value = Math.round(h * ratio);
-    }
-});
-
-// Presets
-document.querySelectorAll('.preset-chip').forEach(btn => {
-    btn.addEventListener('click', () => {
-        const preset = btn.getAttribute('data-preset');
-        if (!originalImage) return;
-
-        switch (preset) {
-            case 'pas-foto-2x3':
-                resizeWidthInput.value = 236;
-                resizeHeightInput.value = 354;
-                break;
-            case 'pas-foto-3x4':
-                resizeWidthInput.value = 354;
-                resizeHeightInput.value = 472;
-                break;
-            case 'pas-foto-4x6':
-                resizeWidthInput.value = 472;
-                resizeHeightInput.value = 709;
-                break;
-            case 'ig-square':
-                resizeWidthInput.value = 1080;
-                resizeHeightInput.value = 1080;
-                break;
-            case 'full-hd':
-                resizeWidthInput.value = 1920;
-                resizeHeightInput.value = 1080;
-                break;
-        }
-
-        if (window.Toast) window.Toast.info(`Preset diterapkan: ${btn.textContent}`);
-    });
-});
-
-// Resize Action
-resizeBtn.addEventListener('click', async () => {
-    if (!originalImage) return;
-
-    const targetWidth = parseInt(resizeWidthInput.value, 10);
-    const targetHeight = parseInt(resizeHeightInput.value, 10);
-
-    if (!targetWidth || targetWidth <= 0 || !targetHeight || targetHeight <= 0) {
-        if (window.Toast) window.Toast.warning('Masukkan lebar dan tinggi yang valid.');
-        return;
+    function paint(w, h, scale) {
+        const opaque = outType() === 'image/jpeg' || Kit.radio('fit') === 'pad';
+        const c = Kit.canvas(w * scale, h * scale, opaque ? '#ffffff' : null);
+        const { s, d } = layout(w, h, Kit.radio('fit'));
+        return Kit.draw(c, img, s, { x: d.x * scale, y: d.y * scale, w: d.w * scale, h: d.h * scale });
     }
 
-    resizeBtn.disabled = true;
-    resizeBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Mengubah Ukuran...';
-    progressContainer.style.display = 'block';
-    statusP.textContent = 'Memproses resolusi baru...';
-    progressBarFill.style.width = '60%';
+    let timer;
+    function update() {
+        if (!img) return;
+        const w = val(wIn), h = val(hIn), ok = valid(w) && valid(h);
+        const sameRatio = ok && Math.abs(w / h - img.w / img.h) < 0.01 * (img.w / img.h);
+        $('fitField').hidden = !ok || sameRatio;
+        const hint = $('sizeHint');
+        hint.classList.toggle('field-error', !ok);
+        hint.textContent = !ok ? `Isi lebar dan tinggi antara 1 dan ${Kit.formatNumber(MAX)} piksel.`
+            : (w > img.w * 1.05 || h > img.h * 1.05) ? 'Lebih besar dari aslinya: gambar bisa terlihat agak buram.' : 'Gambar akan tetap tajam.';
+        runBtn.disabled = !ok;
+        runBtn.lastElementChild.textContent = ok ? `Ubah ke ${w} × ${h} piksel` : 'Periksa ukurannya';
+        clearTimeout(timer);
+        if (ok) timer = setTimeout(() => {
+            const c = paint(w, h, Math.min(1, 640 / Math.max(w, h)));
+            $('preview').replaceChildren(c);
+            $('previewCaption').textContent = `Pratinjau hasil, ${w} × ${h} piksel`;
+        }, 60);
+    }
 
-    try {
-        const canvas = document.createElement('canvas');
-        canvas.width = targetWidth;
-        canvas.height = targetHeight;
-        const ctx = canvas.getContext('2d');
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        let format = outputFormatSelect.value;
-        if (format === 'original') {
-            format = originalFile.type || 'image/jpeg';
-        }
-
-        if (format === 'image/jpeg') {
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, targetWidth, targetHeight);
-        }
-
-        ctx.drawImage(originalImage, 0, 0, targetWidth, targetHeight);
-
-        progressBarFill.style.width = '90%';
-
-        const blob = await new Promise((resolve, reject) => {
-            canvas.toBlob((b) => {
-                if (b) resolve(b);
-                else reject(new Error('Gagal menghasilkan file gambar'));
-            }, format, 0.92);
+    runBtn.addEventListener('click', () => flow.run('Mengubah ukuran...', async ctx => {
+        const w = val(wIn), h = val(hIn), type = outType();
+        ctx.progress(40);
+        await ctx.tick();
+        const blob = await Kit.toBlob(paint(w, h, 1), type, 0.93);
+        const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/jpeg': 'jpg' }[blob.type] || 'png';
+        flow.result({
+            title: 'Ukuran gambar sudah diubah',
+            stats: [['Ukuran awal', `${img.w} × ${img.h}`], ['Ukuran baru', `${w} × ${h}`], ['File', Kit.formatBytes(blob.size)]],
+            files: [{ blob, name: `${Kit.baseName(file.name)} (${w}x${h}).${ext}` }],
+            label: 'Unduh gambar',
+            extra: [el('button', { type: 'button', class: 'btn btn-lg', onclick: () => Kit.copyImage(blob) }, icon('fa-copy'), 'Salin gambar')],
+            body: el('div', { class: 'preview' }, el('img', { src: URL.createObjectURL(blob), alt: `Hasil ${w} × ${h} piksel` })),
+            restart: 'Ubah gambar lain'
         });
-
-        currentBlobResult = blob;
-        const url = URL.createObjectURL(blob);
-
-        progressContainer.style.display = 'none';
-        step2Div.style.display = 'none';
-        previewArea.style.display = 'none';
-        resultInfoDiv.style.display = 'block';
-
-        setTimeout(() => {
-            resultInfoDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 50);
-
-        resOrigDimSpan.textContent = `${originalImage.width} × ${originalImage.height} px`;
-        resNewDimSpan.textContent = `${targetWidth} × ${targetHeight} px`;
-        resNewSizeSpan.textContent = formatBytes(blob.size);
-
-        resultImage.src = url;
-        downloadLink.href = url;
-
-        const ext = format === 'image/png' ? '.png' : format === 'image/webp' ? '.webp' : '.jpg';
-        const baseName = originalFile.name.replace(/\.[^/.]+$/, '');
-        downloadLink.download = `resized_${baseName}_${targetWidth}x${targetHeight}${ext}`;
-
-        resizeBtn.disabled = false;
-        resizeBtn.innerHTML = '<i class="fas fa-expand-arrows-alt"></i> UBAH UKURAN GAMBAR';
-
-        if (window.Toast) window.Toast.success('Ukuran gambar berhasil diubah.');
-    } catch (err) {
-        console.error(err);
-        progressContainer.style.display = 'none';
-        resizeBtn.disabled = false;
-        resizeBtn.innerHTML = '<i class="fas fa-expand-arrows-alt"></i> Coba Lagi';
-        if (window.Toast) window.Toast.error('Gagal mengubah ukuran gambar: ' + err.message);
-    }
-});
-
-// Copy to Clipboard
-if (copyImageBtn) {
-    copyImageBtn.addEventListener('click', async () => {
-        if (!currentBlobResult) return;
-
-        try {
-            // Clipboard API standard requires PNG for image data
-            let copyBlob = currentBlobResult;
-            if (currentBlobResult.type !== 'image/png') {
-                const canvas = document.createElement('canvas');
-                canvas.width = resultImage.naturalWidth || 500;
-                canvas.height = resultImage.naturalHeight || 500;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(resultImage, 0, 0);
-                copyBlob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-            }
-
-            await navigator.clipboard.write([
-                new ClipboardItem({ 'image/png': copyBlob })
-            ]);
-            if (window.Toast) window.Toast.success('Gambar berhasil disalin ke clipboard! Siap di-paste (Ctrl+V).');
-        } catch (err) {
-            console.warn('Clipboard write failed:', err);
-            if (window.Toast) window.Toast.warning('Browser tidak mendukung penyalinan langsung gambar ke clipboard.');
-        }
-    });
-}
+    }));
+})();

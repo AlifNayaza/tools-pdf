@@ -283,7 +283,7 @@ class Y2KCanvasAnimation {
 
     animate(now) {
         this.rafId = requestAnimationFrame(t => this.animate(t));
-        if (document.hidden) return;
+        if (document.hidden || document.body.dataset.stage === 'work') return;   // tenaga penuh untuk memproses file
         if (now - this.lastFrame < this.frameInterval) return;
         this.lastFrame = now;
 

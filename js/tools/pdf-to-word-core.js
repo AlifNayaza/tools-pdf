@@ -275,7 +275,9 @@
 
         let charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
         const imageCoverage = imageArea / (W * H);
-        let scanned = charCount < 15 && imageCoverage > 0.4;
+        // tanpa teks tapi ada yang digambar: hasil scan, atau teks yang sudah diubah menjadi kurva/vektor
+        const drawn = !!opList && opList.fnArray.length > 40;
+        let scanned = charCount < 15 && (imageCoverage > 0.4 || drawn);
         let scanImage = null, ocr = false, ocrFigures = [];
 
         if (scanned && hooks.ocrPage) {
@@ -1137,12 +1139,18 @@
             // halaman scan: kop surat/buku biasanya lebih tinggi, pakai pita atas yang lebih lebar
             const inBand = (L, H, pi) => L.y < H * (rawPages[pi] && rawPages[pi].ocr ? 0.19 : TOP) || L.y > H * BOT;
             const looseKey = t => t.toLowerCase().replace(/[^a-z]/g, '').slice(0, 14);
+            // Judul besar ("Bab 1. ...", "Bab 2. ...") bukan header. Hanya dibuang kalau tulisannya persis sama di banyak halaman.
+            const lineSizes = [], lineWts = [];
+            pageLines.forEach(lines => lines.forEach(L => { lineSizes.push(L.size); lineWts.push(L.text.length); }));
+            const base = lineSizes.length ? modeOf(lineSizes, 0.5, lineWts) : 11;
+            const isTitle = (L, pi) => !rawPages[pi].ocr && L.size >= base * 1.25;
+            const exactKey = L => 'E:' + L.text.trim();
             const counts = new Map();
             pageLines.forEach((lines, pi) => {
                 const seen = new Set();
                 lines.forEach(L => {
                     if (!inBand(L, rawPages[pi].H, pi)) return;
-                    [normalizeHF(L.text), 'L:' + looseKey(L.text)].forEach(k => {
+                    [normalizeHF(L.text), 'L:' + looseKey(L.text), exactKey(L)].forEach(k => {
                         if (k.length > 3 && !seen.has(k)) { seen.add(k); counts.set(k, (counts.get(k) || 0) + 1); }
                     });
                 });
@@ -1158,6 +1166,7 @@
                     const k = normalizeHF(L.text);
                     if (/^(halaman|hal\.?|page|h\.)?\s*:?\s*#\s*(\/|dari|of)?\s*#?$/.test(k)) return false;
                     if (/^[-–—\s]*#[-–—\s]*$/.test(k)) return false;
+                    if (isTitle(L, pi)) return (counts.get(exactKey(L)) || 0) < need;
                     const lk = 'L:' + looseKey(L.text);
                     return (counts.get(k) || 0) < need && (lk.length <= 5 || (counts.get(lk) || 0) < need);
                 });

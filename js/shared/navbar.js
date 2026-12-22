@@ -34,7 +34,7 @@
                 ['/pdf-to-long-image', 'fa-scroll', 'PDF ke Gambar Panjang'],
                 ['/pdf-to-text', 'fa-file-alt', 'PDF ke Teks'],
                 ['/image-to-pdf', 'fa-file-image', 'Gambar ke PDF'],
-                ['/html-to-pdf', 'fa-code', 'HTML ke PDF'],
+                ['/html-to-pdf', 'fa-pen-to-square', 'Tulisan &amp; HTML ke PDF'],
                 ['/image-format-converter', 'fa-sync-alt', 'Konversi Format Gambar']
             ]
         },

@@ -11,25 +11,12 @@
         font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
         connect-src 'self';
-        frame-ancestors 'none';
         base-uri 'self';
         form-action 'self';
     ">
-    <meta http-equiv="X-Frame-Options" content="DENY">
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
-    <meta http-equiv="X-XSS-Protection" content="1; mode=block">
     <meta name="referrer" content="no-referrer-when-downgrade">
-    <meta http-equiv="Permissions-Policy" content="
-        geolocation=(),
-        microphone=(),
-        camera=(),
-        payment=(),
-        usb=(),
-        magnetometer=(),
-        gyroscope=(),
-        accelerometer=()
-    ">
-    <title>PDF & Image Tools - Neo-Brutalist Suite</title>
+    <title>Tools PDF & Gambar: kompres, gabung, pisah, dan ubah PDF gratis</title>
+    <meta name="description" content="13 alat PDF dan gambar gratis. Semua diproses di perangkat Anda, file tidak diunggah.">
     <link rel="manifest" href="/manifest.json">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
@@ -95,7 +82,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Edit PDF</p>
                         <h3><a class="tool-link" href="/pdf-compressor" aria-describedby="desc-pdf-compressor">Kompres PDF</a></h3>
-                        <p class="tool-desc" id="desc-pdf-compressor">Perkecil ukuran dokumen PDF tanpa mengurangi keterbacaan teks dan gambar.</p>
+                        <p class="tool-desc" id="desc-pdf-compressor">Perkecil PDF supaya mudah dikirim. Teks tetap tajam, hanya gambarnya yang dikecilkan.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -106,7 +93,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Edit PDF</p>
                         <h3><a class="tool-link" href="/pdf-merge" aria-describedby="desc-pdf-merge">Gabung PDF</a></h3>
-                        <p class="tool-desc" id="desc-pdf-merge">Satukan beberapa file PDF menjadi satu dokumen terurut dengan mudah.</p>
+                        <p class="tool-desc" id="desc-pdf-merge">Satukan beberapa PDF menjadi satu dokumen, dengan urutan yang Anda tentukan.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -117,7 +104,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Edit PDF</p>
                         <h3><a class="tool-link" href="/pdf-split" aria-describedby="desc-pdf-split">Pisah PDF</a></h3>
-                        <p class="tool-desc" id="desc-pdf-split">Ambil halaman tertentu atau pisahkan seluruh halaman PDF menjadi dokumen mandiri.</p>
+                        <p class="tool-desc" id="desc-pdf-split">Ambil halaman yang diperlukan, atau pecah PDF menjadi beberapa file.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -128,7 +115,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Edit PDF</p>
                         <h3><a class="tool-link" href="/pdf-rotate" aria-describedby="desc-pdf-rotate">Putar PDF</a></h3>
-                        <p class="tool-desc" id="desc-pdf-rotate">Putar halaman PDF yang terbalik atau miring (90°, 180°, 270°) secara permanen.</p>
+                        <p class="tool-desc" id="desc-pdf-rotate">Betulkan halaman yang miring atau terbalik, satu per satu atau semuanya.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -139,7 +126,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Konversi</p>
                         <h3><a class="tool-link" href="/pdf-to-word" aria-describedby="desc-pdf-to-word">PDF ke Word</a></h3>
-                        <p class="tool-desc" id="desc-pdf-to-word">Ubah PDF menjadi dokumen Word (.docx) yang rapi dan bisa diedit, lengkap dengan judul, daftar, tabel, dan gambar.</p>
+                        <p class="tool-desc" id="desc-pdf-to-word">Ubah PDF menjadi dokumen Word yang bisa diedit. PDF hasil scan juga bisa dibaca.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -150,7 +137,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Konversi</p>
                         <h3><a class="tool-link" href="/pdf-to-images" aria-describedby="desc-pdf-to-images">PDF ke Gambar</a></h3>
-                        <p class="tool-desc" id="desc-pdf-to-images">Ubah setiap lembar dokumen PDF menjadi file gambar format JPG atau PNG.</p>
+                        <p class="tool-desc" id="desc-pdf-to-images">Ubah setiap halaman PDF menjadi gambar JPG atau PNG.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -161,7 +148,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Konversi</p>
                         <h3><a class="tool-link" href="/pdf-to-long-image" aria-describedby="desc-pdf-to-long-image">PDF ke Gambar Panjang</a></h3>
-                        <p class="tool-desc" id="desc-pdf-to-long-image">Satukan semua halaman PDF secara vertikal menjadi satu gambar panjang utuh.</p>
+                        <p class="tool-desc" id="desc-pdf-to-long-image">Sambung semua halaman PDF menjadi satu gambar yang tinggal digulir.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -172,7 +159,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Konversi</p>
                         <h3><a class="tool-link" href="/pdf-to-text" aria-describedby="desc-pdf-to-text">PDF ke Teks</a></h3>
-                        <p class="tool-desc" id="desc-pdf-to-text">Ekstrak seluruh isi teks dari dokumen PDF ke format TXT atau Markdown.</p>
+                        <p class="tool-desc" id="desc-pdf-to-text">Ambil semua tulisan dari PDF, siap disalin atau disimpan sebagai TXT dan Markdown.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -183,18 +170,18 @@
                     <div class="tool-content">
                         <p class="tool-cat">Konversi</p>
                         <h3><a class="tool-link" href="/image-to-pdf" aria-describedby="desc-image-to-pdf">Gambar ke PDF</a></h3>
-                        <p class="tool-desc" id="desc-image-to-pdf">Gabungkan kumpulan foto atau gambar menjadi satu dokumen PDF rapi.</p>
+                        <p class="tool-desc" id="desc-image-to-pdf">Susun foto atau hasil scan menjadi satu dokumen PDF.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
             </li>
-            <li class="tool-item" data-cat="konversi" data-keywords="html ke pdf cetak rich text kode web cetak dokumen">
+            <li class="tool-item" data-cat="konversi" data-keywords="tulis dokumen editor html ke pdf cetak rich text kode web cetak dokumen">
                 <article class="tool-card">
-                    <div class="tool-icon" aria-hidden="true"><i class="fas fa-code"></i></div>
+                    <div class="tool-icon" aria-hidden="true"><i class="fas fa-pen-to-square"></i></div>
                     <div class="tool-content">
                         <p class="tool-cat">Konversi</p>
-                        <h3><a class="tool-link" href="/html-to-pdf" aria-describedby="desc-html-to-pdf">HTML ke PDF</a></h3>
-                        <p class="tool-desc" id="desc-html-to-pdf">Cetak teks berformat atau kode HTML langsung menjadi dokumen PDF.</p>
+                        <h3><a class="tool-link" href="/html-to-pdf" aria-describedby="desc-html-to-pdf">Tulisan &amp; HTML ke PDF</a></h3>
+                        <p class="tool-desc" id="desc-html-to-pdf">Tulis dokumen seperti di Word, atau tempel kode HTML, lalu simpan sebagai PDF.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -205,7 +192,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Gambar</p>
                         <h3><a class="tool-link" href="/image-compressor" aria-describedby="desc-image-compressor">Kompres Gambar</a></h3>
-                        <p class="tool-desc" id="desc-image-compressor">Kecilkan ukuran file foto JPG dan PNG dengan pengaturan kualitas fleksibel.</p>
+                        <p class="tool-desc" id="desc-image-compressor">Perkecil ukuran foto tanpa terlihat bedanya. Bisa banyak gambar sekaligus.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -216,7 +203,7 @@
                     <div class="tool-content">
                         <p class="tool-cat">Gambar</p>
                         <h3><a class="tool-link" href="/image-resizer" aria-describedby="desc-image-resizer">Ubah Ukuran Gambar</a></h3>
-                        <p class="tool-desc" id="desc-image-resizer">Ubah resolusi dan dimensi piksel foto dengan preset instan (Pas Foto, Sosmed, Web).</p>
+                        <p class="tool-desc" id="desc-image-resizer">Atur ukuran gambar, atau pakai ukuran siap pakai seperti pas foto dan media sosial.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>
@@ -226,8 +213,8 @@
                     <div class="tool-icon" aria-hidden="true"><i class="fas fa-exchange-alt"></i></div>
                     <div class="tool-content">
                         <p class="tool-cat">Konversi gambar</p>
-                        <h3><a class="tool-link" href="/image-format-converter" aria-describedby="desc-image-format-converter">Konversi Gambar</a></h3>
-                        <p class="tool-desc" id="desc-image-format-converter">Ubah format gambar antar PNG, JPG, WEBP, dan SVG secara cepat.</p>
+                        <h3><a class="tool-link" href="/image-format-converter" aria-describedby="desc-image-format-converter">Konversi Format Gambar</a></h3>
+                        <p class="tool-desc" id="desc-image-format-converter">Ubah gambar ke JPG, PNG, atau WEBP. Bisa banyak sekaligus, termasuk dari SVG.</p>
                     </div>
                     <span class="tool-arrow" aria-hidden="true"><span class="tool-arrow-text">Buka alat</span> <i class="fas fa-arrow-right"></i></span>
                 </article>

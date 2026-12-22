@@ -5,30 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com;
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
         style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
-        font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
-        connect-src 'self';
-        frame-ancestors 'none';
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        frame-src 'self' blob:;
+        object-src 'none';
         base-uri 'self';
         form-action 'self';
     ">
-    <meta http-equiv="X-Frame-Options" content="DENY">
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
-    <meta http-equiv="X-XSS-Protection" content="1; mode=block">
     <meta name="referrer" content="no-referrer-when-downgrade">
-    <title>UBAH UKURAN GAMBAR 📐</title>
+    <title>Ubah Ukuran Gambar | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Ubah ukuran gambar ke piksel tertentu, pas foto 2×3, 3×4, 4×6, atau ukuran media sosial, di browser.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
@@ -36,104 +37,98 @@
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> KEMBALI</a>
-            <h1>UBAH UKURAN GAMBAR 📐</h1>
-            <p>Ubah dimensi piksel atau persentase ukuran foto dengan cepat & presisi.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-expand" aria-hidden="true"></i></span> Ubah Ukuran Gambar</h1>
+            <p>Atur lebar dan tinggi gambar, atau pilih ukuran siap pakai seperti pas foto dan media sosial.</p>
         </header>
-        <main class="card-body">
-            <div class="step" id="step1">
-                <label for="imageFile" class="file-label" id="dropArea">
-                    <i class="fas fa-expand-arrows-alt"></i>
-                    <span>PILIH GAMBAR</span>
-                    <small>JPG, PNG, WEBP • MAX 50MB • BISA DRAG & DROP ATAU PASTE (CTRL+V)</small>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="upload">Pilih gambar</li><li data-stage="setup">Atur ukuran</li><li data-stage="result">Unduh</li></ol>
+
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 1. Pilih file -->
+            <section class="stage" id="stageUpload" aria-label="Pilih file">
+                <input type="file" id="fileInput" class="sr-only" accept="image/jpeg,image/png,image/webp">
+                <label for="fileInput" class="dropzone" id="dropArea">
+                    <span class="dropzone-icon"><i class="fas fa-image" aria-hidden="true"></i></span>
+                    <strong class="pointer-only">Tarik gambar ke sini, atau</strong>
+                    <span class="btn btn-primary btn-lg"><i class="fas fa-folder-open" aria-hidden="true"></i> Pilih gambar</span>
+                    <small>JPG, PNG, atau WEBP, maksimal 50 MB.<span class="pointer-only"> Bisa juga tempel dengan Ctrl+V.</span></small>
                 </label>
-                <input type="file" id="imageFile" accept="image/jpeg,image/png,image/webp" hidden>
-            </div>
-
-            <div class="file-info" id="fileInfo" style="display: none;">
-                <p><strong>NAMA FILE:</strong> <span id="fileName"></span></p>
-                <p><strong>UKURAN FILE:</strong> <span id="fileSize"></span></p>
-                <p><strong>DIMENSI ASLI:</strong> <span id="originalDimensions"></span></p>
-            </div>
-
-            <div class="preview-area" id="previewArea" style="display: none;">
-                <img id="imagePreview" alt="Pratinjau Gambar">
-            </div>
-
-            <div class="step" id="step2" style="display: none;">
-                <div class="presets-group">
-                    <button type="button" class="preset-chip" data-preset="pas-foto-2x3">Pas Foto 2x3 (236x354)</button>
-                    <button type="button" class="preset-chip" data-preset="pas-foto-3x4">Pas Foto 3x4 (354x472)</button>
-                    <button type="button" class="preset-chip" data-preset="pas-foto-4x6">Pas Foto 4x6 (472x709)</button>
-                    <button type="button" class="preset-chip" data-preset="ig-square">Instagram 1:1 (1080x1080)</button>
-                    <button type="button" class="preset-chip" data-preset="full-hd">Full HD (1920x1080)</button>
-                </div>
-
-                <div class="resizer-grid">
-                    <div class="resizer-input-group">
-                        <label for="resizeWidth">LEBAR (PIKSEL / PX):</label>
-                        <input type="number" id="resizeWidth" min="1" max="10000">
+                <p class="privacy"><i class="fas fa-lock" aria-hidden="true"></i> File diproses di perangkat Anda dan tidak diunggah ke server.</p>
+            </section>
+            <div class="file-bar" id="fileBar" hidden></div>
+            <!-- 2. Atur -->
+            <section class="stage" id="stageSetup" aria-label="Atur" hidden>
+                <div class="split-preview">
+                    <div>
+                        <div class="field">
+                            <span class="field-label" id="lblPreset">Ukuran siap pakai</span>
+                            <div class="chips" role="group" aria-labelledby="lblPreset">
+                                <button type="button" class="chip-btn" data-size="236x354" aria-pressed="false">Pas foto 2×3</button>
+                                <button type="button" class="chip-btn" data-size="354x472" aria-pressed="false">Pas foto 3×4</button>
+                                <button type="button" class="chip-btn" data-size="472x709" aria-pressed="false">Pas foto 4×6</button>
+                                <button type="button" class="chip-btn" data-size="1080x1080" aria-pressed="false">Instagram 1:1</button>
+                                <button type="button" class="chip-btn" data-size="1080x1350" aria-pressed="false">Instagram 4:5</button>
+                                <button type="button" class="chip-btn" data-size="1080x1920" aria-pressed="false">Story / Reels</button>
+                                <button type="button" class="chip-btn" data-size="1920x1080" aria-pressed="false">Full HD</button>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <span class="field-label" id="lblPct">Perkecil</span>
+                            <div class="chips" role="group" aria-labelledby="lblPct">
+                                <button type="button" class="chip-btn" data-percent="75" aria-pressed="false">75%</button>
+                                <button type="button" class="chip-btn" data-percent="50" aria-pressed="false">50%</button>
+                                <button type="button" class="chip-btn" data-percent="25" aria-pressed="false">25%</button>
+                            </div>
+                        </div>
+                        <div class="size-row">
+                            <div class="field"><label for="widthInput">Lebar (piksel)</label><input type="number" id="widthInput" class="input" min="1" max="10000" inputmode="numeric" aria-describedby="sizeHint"></div>
+                            <div class="field"><label for="heightInput">Tinggi (piksel)</label><input type="number" id="heightInput" class="input" min="1" max="10000" inputmode="numeric" aria-describedby="sizeHint"></div>
+                        </div>
+                        <label class="check-inline"><input type="checkbox" id="lockRatio" checked> Jaga perbandingan asli</label>
+                        <p class="hint" id="sizeHint" aria-live="polite"></p>
+                        <div id="fitField" hidden>
+                <fieldset class="field">
+                    <legend>Bentuknya berbeda dari gambar asli</legend>
+                    <div class="choices choices-3">
+                        <label class="choice"><input type="radio" name="fit" value="crop" checked><span><strong>Potong tepi <em>Disarankan</em></strong><small>Memenuhi bingkai.</small></span></label>
+                        <label class="choice"><input type="radio" name="fit" value="pad"><span><strong>Beri latar putih</strong><small>Tidak ada yang terpotong.</small></span></label>
+                        <label class="choice"><input type="radio" name="fit" value="stretch"><span><strong>Tarik</strong><small>Bisa tampak gepeng.</small></span></label>
                     </div>
-                    <div class="resizer-input-group">
-                        <label for="resizeHeight">TINGGI (PIKSEL / PX):</label>
-                        <input type="number" id="resizeHeight" min="1" max="10000">
+                </fieldset>
+                        </div>
+                        <div class="field">
+                            <label for="formatSelect">Format hasil</label>
+                            <select id="formatSelect" class="input"><option value="same">Sama seperti aslinya</option><option value="image/jpeg">JPG</option><option value="image/png">PNG</option><option value="image/webp">WEBP</option></select>
+                        </div>
                     </div>
+                    <figure class="live-preview"><div id="preview" class="checker"></div><figcaption id="previewCaption"></figcaption></figure>
                 </div>
+                <div class="action-bar">
+                    <button type="button" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-expand" aria-hidden="true"></i> <span>Ubah ukuran</span></button>
+                </div>
+            </section>
 
-                <button type="button" class="ratio-lock-btn active" id="ratioLockBtn">
-                    <i class="fas fa-lock"></i> KUNCI RASIO ASPEK (ASPECT RATIO)
-                </button>
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
 
-                <div class="form-group" style="margin-top: 15px;">
-                    <label for="outputFormat">FORMAT OUTPUT:</label>
-                    <select id="outputFormat">
-                        <option value="original">Sama dengan File Asli</option>
-                        <option value="image/jpeg">JPG / JPEG</option>
-                        <option value="image/png">PNG</option>
-                        <option value="image/webp">WEBP</option>
-                    </select>
-                </div>
-
-                <button id="resizeBtn" style="margin-top: 15px;">
-                    <i class="fas fa-expand-arrows-alt"></i> UBAH UKURAN GAMBAR
-                </button>
-            </div>
-
-            <div class="progress-container" id="progressContainer" style="display: none;">
-                <p id="status">MEMPROSES GAMBAR...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
-                </div>
-            </div>
-
-            <div class="result-info" id="resultInfo" style="display: none;">
-                <h2>GAMBAR BERHASIL DIUBAH</h2>
-                <div class="stats">
-                    <p>DIMENSI ASLI: <strong id="resOrigDim">—</strong></p>
-                    <p>DIMENSI BARU: <strong id="resNewDim">—</strong></p>
-                    <p>UKURAN BARU: <strong id="resNewSize">—</strong></p>
-                </div>
-                <div class="preview-area" style="margin-bottom: 20px;">
-                    <img id="resultImage" alt="Hasil Resize">
-                </div>
-                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
-                    <a id="downloadLink" class="download-link" style="flex: 1; min-width: 200px;"><i class="fas fa-download"></i> UNDUH GAMBAR</a>
-                    <button type="button" id="copyImageBtn" class="download-link copy-btn-action" style="flex: 1; min-width: 200px; cursor: pointer;">
-                        <i class="fas fa-copy"></i> SALIN GAMBAR
-                    </button>
-                </div>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handleImageResizerReset && window.handleImageResizerReset()"><i class="fas fa-redo"></i> UBAH GAMBAR LAIN</button>
-            </div>
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
 
-    <!-- Scripts -->
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script defer src="../js/shared/security.js"></script>
     <script defer src="../js/shared/toast.js"></script>
     <script defer src="../js/shared/pwa.js"></script>
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
     <script defer src="../js/tools/image-resizer.js"></script>
 </body>
 </html>

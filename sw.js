@@ -6,17 +6,18 @@
 //  - Pustaka CDN (pdf.js, dsb.) : cache-first di cache terpisah yang tidak ikut dihapus tiap rilis
 //    (URL-nya sudah memuat nomor versi, jadi aman disimpan lama)
 
-const VERSION = 'v44';
+const VERSION = 'v45';
 const STATIC_CACHE = 'pdf-tools-static-' + VERSION;
 const RUNTIME_CACHE = 'pdf-tools-cdn-v1';
 
 const STATIC_ASSETS = [
   '/',
   '/css/style.css',
+  '/css/tool.css',
   '/manifest.json',
   '/icon.svg',
   '/js/shared/security.js',
-  '/js/shared/file-validator.js',
+  '/js/shared/kit.js',
   '/js/shared/canvas-animation.js',
   '/js/shared/navbar.js',
   '/js/shared/tool-ui.js',

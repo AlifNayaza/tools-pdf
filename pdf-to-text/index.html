@@ -3,17 +3,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PDF KE TEKS & MARKDOWN 📄</title>
+    <meta http-equiv="Content-Security-Policy" content="
+        default-src 'self';
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
+        style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        img-src 'self' data: blob:;
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        frame-src 'self' blob:;
+        object-src 'none';
+        base-uri 'self';
+        form-action 'self';
+    ">
+    <meta name="referrer" content="no-referrer-when-downgrade">
+    <title>PDF ke Teks | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Ambil teks dari PDF ke TXT atau Markdown, tersusun per paragraf, langsung di browser.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
@@ -21,62 +37,39 @@
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> KEMBALI</a>
-            <h1>PDF KE TEKS & MARKDOWN 📄</h1>
-            <p>Ekstrak tulisan dari dokumen PDF ke file TXT atau Markdown.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-align-left" aria-hidden="true"></i></span> PDF ke Teks</h1>
+            <p>Ambil semua tulisan dari PDF, tersusun rapi per paragraf dan siap disalin.</p>
         </header>
-        <main class="card-body">
-            <div class="step" id="step1">
-                <label for="pdfFile" class="file-label" id="dropArea">
-                    <i class="fas fa-file-alt"></i>
-                    <span>PILIH FILE PDF</span>
-                    <small>MAX 100MB</small>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="upload">Pilih file</li><li data-stage="setup">Dibaca otomatis</li><li data-stage="result">Salin atau unduh</li></ol>
+
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 1. Pilih file -->
+            <section class="stage" id="stageUpload" aria-label="Pilih file">
+                <input type="file" id="fileInput" class="sr-only" accept=".pdf,application/pdf">
+                <label for="fileInput" class="dropzone" id="dropArea">
+                    <span class="dropzone-icon"><i class="fas fa-file-pdf" aria-hidden="true"></i></span>
+                    <strong class="pointer-only">Tarik file PDF ke sini, atau</strong>
+                    <span class="btn btn-primary btn-lg"><i class="fas fa-folder-open" aria-hidden="true"></i> Pilih file PDF</span>
+                    <small>Satu file PDF, maksimal 100 MB.<span class="pointer-only"> Bisa juga tempel dengan Ctrl+V.</span></small>
                 </label>
-                <input type="file" id="pdfFile" accept=".pdf" hidden>
-            </div>
+                <p class="privacy"><i class="fas fa-lock" aria-hidden="true"></i> File diproses di perangkat Anda dan tidak diunggah ke server.</p>
+            </section>
+            <div class="file-bar" id="fileBar" hidden></div>
 
-            <div class="file-info" id="fileInfo" style="display: none;">
-                <p><strong>NAMA FILE:</strong> <span id="fileName"></span></p>
-                <p><strong>HALAMAN:</strong> <span id="filePages"></span></p>
-            </div>
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
 
-            <button id="extractBtn" style="display: none;">
-                <i class="fas fa-quote-left"></i> EKSTRAK TEKS
-            </button>
-
-            <div class="progress-container" id="progressContainer" style="display: none;">
-                <p id="status">MENGEKSTRAK TEKS...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
-                </div>
-            </div>
-
-            <div class="result-info" id="resultInfo" style="display: none;">
-                <h2>EKSTRAKSI SELESAI</h2>
-                <div style="margin: 20px 0;">
-                    <label style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                        <span><i class="fas fa-file-signature"></i> TEKS HASIL EKSTRAKSI:</span>
-                        <button id="copyBtn" style="padding: 6px 12px; font-size: 12px; cursor: pointer; background: #00f0ff; color: #000; border: 2px solid #000;">
-                            <i class="fas fa-copy"></i> SALIN TEKS
-                        </button>
-                    </label>
-                    <textarea id="extractedTextArea" rows="12" style="width: 100%; padding: 15px; border: 3px solid #000; font-family: var(--font-mono); font-size: 13px; resize: vertical;" readonly></textarea>
-                </div>
-
-                <div style="display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; margin-top: 15px;">
-                    <button id="downloadTxtBtn" class="download-link" style="cursor: pointer; flex: 1; min-width: 200px;">
-                        <i class="fas fa-file-download"></i> UNDUH .TXT
-                    </button>
-                    <button id="downloadMdBtn" class="download-link" style="cursor: pointer; flex: 1; min-width: 200px; background: #ff006e; color: #fff;">
-                        <i class="fab fa-markdown"></i> UNDUH .MD
-                    </button>
-                </div>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handlePdfToTextReset && window.handlePdfToTextReset()"><i class="fas fa-redo"></i> EKSTRAK PDF LAIN</button>
-            </div>
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
 
-    <!-- Load scripts -->
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
     <script defer src="../js/shared/security.js"></script>
     <script defer src="../js/shared/toast.js"></script>
@@ -84,6 +77,8 @@
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
+    <script defer src="../js/tools/pdf-to-word-core.js"></script>
     <script defer src="../js/tools/pdf-to-text.js"></script>
 </body>
 </html>

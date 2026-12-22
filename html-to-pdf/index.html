@@ -3,17 +3,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>HTML / RICH TEXT KE PDF 🌐</title>
+    <meta http-equiv="Content-Security-Policy" content="
+        default-src 'self';
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
+        style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        img-src 'self' data: blob: https:;
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net https:;
+        frame-src 'self' blob:;
+        object-src 'none';
+        base-uri 'self';
+        form-action 'self';
+    ">
+    <meta name="referrer" content="no-referrer-when-downgrade">
+    <title>Tulisan &amp; HTML ke PDF | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Tulis dokumen atau tempel HTML lalu simpan sebagai PDF A4, F4, atau Letter, langsung di browser.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
@@ -21,53 +37,79 @@
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> KEMBALI</a>
-            <h1>HTML / RICH TEXT KE PDF 🌐</h1>
-            <p>Ketik atau paste kode HTML / catatan bertuliskan Rich Text lalu export sebagai PDF.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-pen-to-square" aria-hidden="true"></i></span> Tulisan &amp; HTML ke PDF</h1>
+            <p>Tulis dokumen seperti di Word, atau tempel kode HTML, lalu simpan sebagai PDF.</p>
         </header>
-        <main class="card-body">
-            <div class="step">
-                <label for="htmlEditor"><i class="fas fa-code"></i> INPUT HTML / TEKS FORMATTED</label>
-                <textarea id="htmlEditor" rows="10" style="width: 100%; padding: 15px; border: 3px solid #000; font-family: var(--font-mono); font-size: 13px;" placeholder="<h1>Judul Dokumen</h1><p>Tulis paragraf di sini...</p>"></textarea>
-            </div>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="setup">Tulis dan atur</li><li data-stage="result">Unduh</li></ol>
 
-            <div class="step">
-                <label><i class="fas fa-eye"></i> LIVE PREVIEW TAMPILAN</label>
-                <div id="htmlPreview" style="background: #ffffff; color: #000000; border: 3px solid #000; padding: 25px; min-height: 150px; overflow-y: auto;"></div>
-            </div>
-
-            <button id="convertBtn">
-                <i class="fas fa-file-pdf"></i> EXPORT SEBAGAI PDF
-            </button>
-
-            <div class="progress-container" id="progressContainer" style="display: none;">
-                <p id="status">MEMPROSES PDF...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 2. Atur -->
+            <section class="stage" id="stageSetup" aria-label="Atur" hidden>
+                <div class="toolbar-row">
+                    <div class="tabs" role="group" aria-label="Cara mengisi">
+                        <button type="button" data-mode="write" aria-pressed="true"><i class="fas fa-pen" aria-hidden="true"></i> Tulis</button>
+                        <button type="button" data-mode="code" aria-pressed="false"><i class="fas fa-code" aria-hidden="true"></i> Kode HTML</button>
+                    </div>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-sm" id="sampleBtn"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i> Isi contoh</button>
+                    <button type="button" class="btn btn-sm" id="openHtml"><i class="fas fa-folder-open" aria-hidden="true"></i> Buka file HTML</button>
+                    <input type="file" id="htmlInput" accept=".html,.htm,text/html" hidden>
+                    <input type="file" id="imageInput" accept="image/*" hidden>
                 </div>
-            </div>
-
-            <div class="result-info" id="resultInfo" style="display: none;">
-                <h2>DOKUMEN SIAP</h2>
-                <div class="stats">
-                    <p>STATUS: <strong>BERHASIL DIBUAT</strong></p>
-                    <p>UKURAN FILE: <strong id="pdfResultSize">—</strong></p>
+                <div id="writePane" class="editor-box">
+                    <div class="editor-bar" id="toolbar" role="toolbar" aria-label="Format tulisan">
+                        <select id="blockStyle" aria-label="Gaya paragraf"><option value="p">Paragraf</option><option value="h1">Judul</option><option value="h2">Subjudul</option><option value="h3">Subjudul kecil</option></select>
+                        <span class="bar-group"><button type="button" class="tool-btn" data-cmd="bold" aria-label="Tebal" title="Tebal" aria-pressed="false"><i class="fas fa-bold" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="italic" aria-label="Miring" title="Miring" aria-pressed="false"><i class="fas fa-italic" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="underline" aria-label="Garis bawah" title="Garis bawah" aria-pressed="false"><i class="fas fa-underline" aria-hidden="true"></i></button></span>
+                        <span class="bar-group"><button type="button" class="tool-btn" data-cmd="insertUnorderedList" aria-label="Daftar butir" title="Daftar butir" aria-pressed="false"><i class="fas fa-list-ul" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="insertOrderedList" aria-label="Daftar nomor" title="Daftar nomor" aria-pressed="false"><i class="fas fa-list-ol" aria-hidden="true"></i></button></span>
+                        <span class="bar-group"><button type="button" class="tool-btn" data-cmd="justifyLeft" aria-label="Rata kiri" title="Rata kiri" aria-pressed="false"><i class="fas fa-align-left" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="justifyCenter" aria-label="Rata tengah" title="Rata tengah" aria-pressed="false"><i class="fas fa-align-center" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="justifyRight" aria-label="Rata kanan" title="Rata kanan" aria-pressed="false"><i class="fas fa-align-right" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="justifyFull" aria-label="Rata kiri kanan" title="Rata kiri kanan" aria-pressed="false"><i class="fas fa-align-justify" aria-hidden="true"></i></button></span>
+                        <span class="bar-group"><button type="button" class="tool-btn" id="insTable" aria-label="Sisipkan tabel" title="Sisipkan tabel"><i class="fas fa-table" aria-hidden="true"></i></button><button type="button" class="tool-btn" id="insImage" aria-label="Sisipkan gambar" title="Sisipkan gambar"><i class="fas fa-image" aria-hidden="true"></i></button></span>
+                        <span class="bar-group"><button type="button" class="tool-btn" data-cmd="undo" aria-label="Urungkan" title="Urungkan" aria-pressed="false"><i class="fas fa-rotate-left" aria-hidden="true"></i></button><button type="button" class="tool-btn" data-cmd="redo" aria-label="Ulangi" title="Ulangi" aria-pressed="false"><i class="fas fa-rotate-right" aria-hidden="true"></i></button></span>
+                    </div>
+                    <div id="editor" class="editor doc is-empty" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Isi dokumen" data-placeholder="Mulai menulis di sini, atau tempel dari Word dan halaman web..."></div>
                 </div>
-                <a id="downloadLink" class="download-link"><i class="fas fa-download"></i> UNDUH FILE PDF</a>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handleHtmlReset && window.handleHtmlReset()"><i class="fas fa-redo"></i> BUAT DOKUMEN LAIN</button>
-            </div>
+                <div id="codePane" class="code-pane" hidden>
+                    <div><label for="code" class="field-label">Kode HTML</label><textarea id="code" class="text-output" rows="18" spellcheck="false" placeholder="&lt;h1&gt;Judul&lt;/h1&gt;&#10;&lt;p&gt;Isi paragraf...&lt;/p&gt;"></textarea></div>
+                    <div><span class="field-label">Pratinjau</span><iframe id="codePreview" sandbox="" title="Pratinjau HTML"></iframe></div>
+                </div>
+                <div class="split-3">
+                    <div class="field"><label for="paperSelect">Kertas</label><select id="paperSelect" class="input"><option value="a4">A4</option><option value="f4">F4 (Folio)</option><option value="letter">Letter</option></select></div>
+                    <div class="field"><label for="orientSelect">Arah</label><select id="orientSelect" class="input"><option value="portrait">Tegak</option><option value="landscape">Mendatar</option></select></div>
+                    <div class="field"><label for="marginSelect">Tepi</label><select id="marginSelect" class="input"><option value="normal">Normal (2 cm)</option><option value="small">Tipis (1 cm)</option><option value="wide">Lebar (3 cm)</option></select></div>
+                </div>
+                <label class="check-inline"><input type="checkbox" id="pageNumbers"> Beri nomor halaman</label>
+                <fieldset class="field">
+                    <legend>Jenis PDF</legend>
+                    <div class="choices choices-2">
+                        <label class="choice"><input type="radio" name="style" value="text" checked><span><strong>Dokumen <em>Disarankan</em></strong><small>Teks tajam, bisa dicari dan disalin. Ukuran kecil.</small></span></label>
+                        <label class="choice"><input type="radio" name="style" value="picture"><span><strong>Persis tampilan</strong><small>Untuk HTML dengan desain rumit. Teks menjadi gambar.</small></span></label>
+                    </div>
+                </fieldset>
+                <div class="action-bar">
+                    <button type="button" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-file-pdf" aria-hidden="true"></i> <span>Buat PDF</span></button>
+                </div>
+            </section>
+
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
+
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
 
-    <!-- Load scripts -->
-    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-    <script defer src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
     <script defer src="../js/shared/security.js"></script>
     <script defer src="../js/shared/toast.js"></script>
     <script defer src="../js/shared/pwa.js"></script>
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
     <script defer src="../js/tools/html-to-pdf.js"></script>
 </body>
 </html>

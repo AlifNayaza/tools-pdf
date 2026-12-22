@@ -3,128 +3,105 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <!-- Content Security Policy - Mencegah XSS attacks -->
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://unpkg.com;
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
         style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
-        font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
-        connect-src 'self';
-        frame-ancestors 'none';
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        frame-src 'self' blob:;
+        object-src 'none';
         base-uri 'self';
         form-action 'self';
     ">
-
-    <!-- Mencegah clickjacking -->
-    <meta http-equiv="X-Frame-Options" content="DENY">
-
-    <!-- Mencegah MIME type sniffing -->
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
-
-    <!-- XSS Protection -->
-    <meta http-equiv="X-XSS-Protection" content="1; mode=block">
-
-    <!-- Referrer Policy -->
     <meta name="referrer" content="no-referrer-when-downgrade">
-
-    <!-- Permissions Policy -->
-    <meta http-equiv="Permissions-Policy" content="
-        geolocation=(),
-        microphone=(),
-        camera=(),
-        payment=(),
-        usb=(),
-        magnetometer=(),
-        gyroscope=(),
-        accelerometer=()
-    ">
-    <title>KOMPRES GAMBAR 🖼️</title>
+    <title>Kompres Gambar | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Perkecil ukuran file JPG, PNG, dan WEBP di browser, bisa banyak sekaligus.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
     <canvas id="backgroundCanvas"></canvas>
-    <!-- Navbar akan di-inject otomatis oleh navbar.js -->
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> KEMBALI</a>
-            <h1>KOMPRES GAMBAR 🖼️</h1>
-            <p>Kompres JPG, PNG dengan mudah dan cepat.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-compress" aria-hidden="true"></i></span> Kompres Gambar</h1>
+            <p>Perkecil ukuran foto tanpa terlihat bedanya. Bisa banyak gambar sekaligus.</p>
         </header>
-        <main class="card-body">
-            <div class="step" id="step1">
-                <label for="imageFile" class="file-label" id="dropArea">
-                    <i class="fas fa-image"></i>
-                    <span>PILIH GAMBAR</span>
-                    <small>JPG, PNG • MAX 100MB</small>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="upload">Pilih gambar</li><li data-stage="setup">Pilih tingkat</li><li data-stage="result">Unduh</li></ol>
+
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 1. Pilih file -->
+            <section class="stage" id="stageUpload" aria-label="Pilih file">
+                <input type="file" id="fileInput" class="sr-only" accept="image/jpeg,image/png,image/webp" multiple>
+                <label for="fileInput" class="dropzone" id="dropArea">
+                    <span class="dropzone-icon"><i class="fas fa-image" aria-hidden="true"></i></span>
+                    <strong class="pointer-only">Tarik gambar ke sini, atau</strong>
+                    <span class="btn btn-primary btn-lg"><i class="fas fa-folder-open" aria-hidden="true"></i> Pilih gambar</span>
+                    <small>JPG, PNG, atau WEBP. Bisa banyak sekaligus, maksimal 50 MB per gambar.</small>
                 </label>
-                <input type="file" id="imageFile" accept="image/jpeg,image/png,image/jpg" hidden>
-            </div>
-            <div class="file-info" id="fileInfo" style="display: none;">
-                <p><strong>NAMA FILE:</strong> <span id="fileName"></span></p>
-                <p><strong>UKURAN:</strong> <span id="fileSize"></span></p>
-                <p><strong>DIMENSI:</strong> <span id="imageDimensions"></span></p>
-            </div>
-            <div class="preview-area" id="previewArea" style="display: none;">
-                <h3>PREVIEW ASLI</h3>
-                <img id="previewImage" alt="Preview">
-            </div>
-            <div class="step" id="step2" style="display: none;">
-                <label for="quality"><i class="fas fa-sliders-h"></i> KUALITAS KOMPRESI</label>
-                <div class="quality-slider">
-                    <input type="range" id="quality" min="0.1" max="1.0" step="0.05" value="0.8">
-                    <span id="qualityValue">0.8</span>
+                <p class="privacy"><i class="fas fa-lock" aria-hidden="true"></i> File diproses di perangkat Anda dan tidak diunggah ke server.</p>
+            </section>
+            <div class="file-bar" id="fileBar" hidden></div>
+            <!-- 2. Atur -->
+            <section class="stage" id="stageSetup" aria-label="Atur" hidden>
+                <fieldset class="field">
+                    <legend>Seberapa kecil?</legend>
+                    <div class="choices choices-3">
+                        <label class="choice"><input type="radio" name="level" value="ringan"><span><strong>Ringan</strong><small>Kualitas nyaris sama dengan aslinya.</small></span></label>
+                        <label class="choice"><input type="radio" name="level" value="seimbang" checked><span><strong>Seimbang <em>Disarankan</em></strong><small>Jauh lebih kecil, bedanya sulit terlihat.</small></span></label>
+                        <label class="choice"><input type="radio" name="level" value="maksimal"><span><strong>Maksimal</strong><small>Paling kecil. Sisi terpanjang dibatasi 1920 piksel.</small></span></label>
+                    </div>
+                </fieldset>
+                <fieldset class="field">
+                    <legend>Format hasil</legend>
+                    <div class="choices choices-3">
+                        <label class="choice"><input type="radio" name="format" value="same" checked><span><strong>Tetap sama</strong><small>JPG tetap JPG, PNG tetap PNG.</small></span></label>
+                        <label class="choice"><input type="radio" name="format" value="jpg"><span><strong>JPG</strong><small>Kecil untuk foto. Transparansi jadi putih.</small></span></label>
+                        <label class="choice"><input type="radio" name="format" value="webp"><span><strong>WEBP</strong><small>Paling kecil, untuk web.</small></span></label>
+                    </div>
+                </fieldset>
+                <div class="action-bar">
+                    <button type="button" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-compress" aria-hidden="true"></i> <span>Kompres gambar</span></button>
                 </div>
-            </div>
-            <button id="compressBtn" style="display: none;">
-                <i class="fas fa-compress-alt"></i> KOMPRES GAMBAR
-            </button>
-            <div class="progress-container" id="progressContainer" style="display: none;">
-                <p id="status">MENGOMPRES...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
-                </div>
-            </div>
-            <div class="result-info" id="resultInfo" style="display: none;">
-                <h2>KOMPRESI SELESAI</h2>
-                <div class="stats">
-                    <p>UKURAN ASLI: <strong id="originalSize"></strong></p>
-                    <p>UKURAN BARU: <strong id="newSize"></strong></p>
-                    <p class="savings">HEMAT: <strong id="sizeSavings"></strong></p>
-                </div>
-                <div class="preview-area">
-                    <h3>PREVIEW HASIL</h3>
-                    <img id="resultImage" alt="Result">
-                </div>
-                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
-                    <a id="downloadLink" class="download-link" style="flex: 1; min-width: 200px;"><i class="fas fa-download"></i> UNDUH GAMBAR</a>
-                    <button type="button" id="copyImageBtn" class="download-link copy-btn-action" style="flex: 1; min-width: 200px; cursor: pointer;">
-                        <i class="fas fa-copy"></i> SALIN GAMBAR
-                    </button>
-                </div>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handleImageCompressorReset && window.handleImageCompressorReset()"><i class="fas fa-redo"></i> KOMPRES GAMBAR LAIN</button>
-            </div>
+            </section>
+
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
+
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
-    
-    <!-- Load scripts -->
+
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js"></script>
+    <script defer src="https://unpkg.com/upng-js@2.1.0/UPNG.js"></script>
     <script defer src="../js/shared/security.js"></script>
     <script defer src="../js/shared/toast.js"></script>
     <script defer src="../js/shared/pwa.js"></script>
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
     <script defer src="../js/tools/image-compressor.js"></script>
 </body>
 </html>

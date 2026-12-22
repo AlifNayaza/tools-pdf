@@ -5,30 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://unpkg.com;
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
         style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
-        font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
-        connect-src 'self';
-        frame-ancestors 'none';
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        frame-src 'self' blob:;
+        object-src 'none';
         base-uri 'self';
         form-action 'self';
     ">
-    <meta http-equiv="X-Frame-Options" content="DENY">
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
-    <meta http-equiv="X-XSS-Protection" content="1; mode=block">
     <meta name="referrer" content="no-referrer-when-downgrade">
-    <title>PUTAR PDF 🔄</title>
+    <title>Putar PDF | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Putar halaman PDF yang miring atau terbalik dan simpan permanen, langsung di browser.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
@@ -36,67 +37,52 @@
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> KEMBALI</a>
-            <h1>PUTAR PDF 🔄</h1>
-            <p>Perbaiki orientasi halaman PDF yang terbalik atau miring secara permanen.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-rotate-right" aria-hidden="true"></i></span> Putar PDF</h1>
+            <p>Betulkan halaman yang miring atau terbalik. Arahnya tersimpan permanen.</p>
         </header>
-        <main class="card-body">
-            <div class="step" id="step1">
-                <label for="pdfFile" class="file-label" id="dropArea">
-                    <i class="fas fa-file-pdf"></i>
-                    <span>PILIH FILE PDF</span>
-                    <small>PDF • MAX 100MB • BISA DRAG & DROP ATAU PASTE (CTRL+V)</small>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="upload">Pilih file</li><li data-stage="setup">Putar halaman</li><li data-stage="result">Unduh</li></ol>
+
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 1. Pilih file -->
+            <section class="stage" id="stageUpload" aria-label="Pilih file">
+                <input type="file" id="fileInput" class="sr-only" accept=".pdf,application/pdf">
+                <label for="fileInput" class="dropzone" id="dropArea">
+                    <span class="dropzone-icon"><i class="fas fa-file-pdf" aria-hidden="true"></i></span>
+                    <strong class="pointer-only">Tarik file PDF ke sini, atau</strong>
+                    <span class="btn btn-primary btn-lg"><i class="fas fa-folder-open" aria-hidden="true"></i> Pilih file PDF</span>
+                    <small>Satu file PDF, maksimal 100 MB.<span class="pointer-only"> Bisa juga tempel dengan Ctrl+V.</span></small>
                 </label>
-                <input type="file" id="pdfFile" accept="application/pdf" hidden>
-            </div>
-
-            <div class="file-info" id="fileInfo" style="display: none;">
-                <p><strong>NAMA FILE:</strong> <span id="fileName"></span></p>
-                <p><strong>UKURAN:</strong> <span id="fileSize"></span></p>
-                <p><strong>JUMLAH HALAMAN:</strong> <span id="filePages"></span></p>
-            </div>
-
-            <div id="rotateEditorContainer" style="display: none;">
-                <div class="rotate-controls-bar">
-                    <button type="button" class="rotate-control-btn" id="rotateAllCWBtn">
-                        <i class="fas fa-redo"></i> PUTAR SEMUA 90° KANAN
-                    </button>
-                    <button type="button" class="rotate-control-btn" id="rotateAllCCWBtn">
-                        <i class="fas fa-undo"></i> PUTAR SEMUA 90° KIRI
-                    </button>
-                    <button type="button" class="rotate-control-btn" id="resetRotationBtn" style="background: #ffffff !important;">
-                        <i class="fas fa-sync-alt"></i> RESET PUTARAN
-                    </button>
+                <p class="privacy"><i class="fas fa-lock" aria-hidden="true"></i> File diproses di perangkat Anda dan tidak diunggah ke server.</p>
+            </section>
+            <div class="file-bar" id="fileBar" hidden></div>
+            <!-- 2. Atur -->
+            <section class="stage" id="stageSetup" aria-label="Atur" hidden>
+                <div class="toolbar-row">
+                    <p class="hint">Putar semua halaman sekaligus, atau satu per satu di bawah.</p>
+                    <button type="button" class="btn btn-sm" data-all="-90"><i class="fas fa-rotate-left" aria-hidden="true"></i> Semua ke kiri</button>
+                    <button type="button" class="btn btn-sm" data-all="90"><i class="fas fa-rotate-right" aria-hidden="true"></i> Semua ke kanan</button>
+                    <button type="button" class="btn btn-sm" id="resetTurn" disabled><i class="fas fa-arrow-rotate-left" aria-hidden="true"></i> Ulangi dari awal</button>
                 </div>
-
-                <div class="rotate-grid" id="rotateGrid"></div>
-
-                <button id="savePdfBtn" style="margin-top: 15px;">
-                    <i class="fas fa-save"></i> SIMPAN PDF BARU
-                </button>
-            </div>
-
-            <div class="progress-container" id="progressContainer" style="display: none;">
-                <p id="status">MEMPROSES PDF...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
+                <div class="thumb-grid" id="pageGrid"></div>
+                <div class="action-bar">
+                    <button type="button" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-floppy-disk" aria-hidden="true"></i> <span>Putar halaman dulu</span></button>
                 </div>
-            </div>
+            </section>
 
-            <div class="result-info" id="resultInfo" style="display: none;">
-                <h2>ROTASI SELESAI</h2>
-                <div class="stats">
-                    <p>FILE ASLI: <strong id="resFileName">—</strong></p>
-                    <p>UKURAN FILE: <strong id="resFileSize">—</strong></p>
-                    <p>TOTAL HALAMAN: <strong id="resPageCount">—</strong></p>
-                </div>
-                <a id="downloadLink" class="download-link"><i class="fas fa-download"></i> UNDUH PDF HASIL ROTASI</a>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handlePdfRotateReset && window.handlePdfRotateReset()"><i class="fas fa-redo"></i> PUTAR PDF LAIN</button>
-            </div>
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
+
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
 
-    <!-- Scripts -->
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
     <script defer src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
     <script defer src="../js/shared/security.js"></script>
@@ -105,6 +91,7 @@
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
     <script defer src="../js/tools/pdf-rotate.js"></script>
 </body>
 </html>

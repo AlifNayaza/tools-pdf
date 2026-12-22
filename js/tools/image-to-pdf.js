@@ -1,289 +1,133 @@
-const imageFilesInput = document.getElementById('imageFiles');
-const dropArea = document.getElementById('dropArea');
-const convertBtn = document.getElementById('convertBtn');
-const statusP = document.getElementById('status');
-const progressBarFill = document.getElementById('progressBarFill');
-const downloadLink = document.getElementById('downloadLink');
-const resetBtn = document.getElementById('resetBtn');
-const pageSizeSelect = document.getElementById('pageSize');
+// js/tools/image-to-pdf.js - susun gambar menjadi PDF
+(function () {
+    'use strict';
+    const { $, el, icon } = Kit;
+    const list = $('fileList'), runBtn = $('runBtn');
+    // ukuran kertas dalam poin (1 pt = 1/72 inci)
+    const PAPER = { a4: [595.28, 841.89], f4: [609.45, 935.43], letter: [612, 792] };
+    const MARGIN = { none: 0, small: 20, normal: 42 };
+    let items = [], uid = 0;
 
-const fileInfoDiv = document.getElementById('fileInfo');
-const previewContainer = document.getElementById('previewContainer');
-const imagePreviewList = document.getElementById('imagePreviewList');
-const step2Div = document.getElementById('step2');
-const progressContainer = document.getElementById('progressContainer');
-const resultInfoDiv = document.getElementById('resultInfo');
-
-const imageCountSpan = document.getElementById('imageCount');
-const fileNameSpan = document.getElementById('fileName');
-const totalSizeSpan = document.getElementById('totalSize');
-const pageCountSpan = document.getElementById('pageCount');
-const pdfSizeSpan = document.getElementById('pdfSize');
-
-let selectedFiles = [];
-const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
-
-function formatBytes(bytes, decimals = 2) {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-}
-
-function resetUI() {
-    convertBtn.style.display = 'none';
-    fileInfoDiv.style.display = 'none';
-    previewContainer.style.display = 'none';
-    step2Div.style.display = 'none';
-    progressContainer.style.display = 'none';
-    resultInfoDiv.style.display = 'none';
-    convertBtn.disabled = false;
-    progressBarFill.style.width = '0%';
-    imagePreviewList.innerHTML = '';
-}
-
-async function processFiles(files) {
-    const validTypes = ['image/jpeg', 'image/jpg', 'image/png'];
-    selectedFiles = Array.from(files).filter(file => validTypes.includes(file.type));
-    
-    if (selectedFiles.length === 0) {
-        if (window.Toast) window.Toast.error('Pilih file gambar JPG atau PNG yang valid.');
-        else alert('Pilih file gambar JPG atau PNG yang valid.');
-        return;
-    }
-    
-    // Hitung total size
-    const totalSize = selectedFiles.reduce((sum, file) => sum + file.size, 0);
-    
-    if (totalSize > MAX_FILE_SIZE) {
-        if (window.Toast) window.Toast.error(`Ukuran file melebihi batas maksimal (${formatBytes(MAX_FILE_SIZE)}).`);
-        else alert(`Ukuran file melebihi batas maksimal (${formatBytes(MAX_FILE_SIZE)}).`);
-        return;
-    }
-    
-    resetUI();
-    
-    if (fileNameSpan) fileNameSpan.textContent = selectedFiles.map(f => f.name).join(', ');
-    imageCountSpan.textContent = selectedFiles.length;
-    totalSizeSpan.textContent = formatBytes(totalSize);
-    fileInfoDiv.style.display = 'block';
-
-    // Buat preview untuk setiap gambar
-    imagePreviewList.innerHTML = '';
-    for (let i = 0; i < selectedFiles.length; i++) {
-        const file = selectedFiles[i];
-        const reader = new FileReader();
-        
-        reader.onload = (e) => {
-            const previewDiv = document.createElement('div');
-            previewDiv.style.cssText = 'position: relative; border: 2px solid #ddd; border-radius: 8px; overflow: hidden; background: #f9f9f9;';
-            
-            const img = document.createElement('img');
-            img.src = e.target.result;
-            img.style.cssText = 'width: 100%; height: 150px; object-fit: cover;';
-            
-            const info = document.createElement('div');
-            info.style.cssText = 'padding: 8px; font-size: 11px; text-align: center; background: white;';
-            info.innerHTML = `<strong>Hal ${i + 1}</strong><br>${file.name.substring(0, 20)}${file.name.length > 20 ? '...' : ''}`;
-            
-            previewDiv.appendChild(img);
-            previewDiv.appendChild(info);
-            imagePreviewList.appendChild(previewDiv);
-        };
-        
-        reader.readAsDataURL(file);
-    }
-    
-    previewContainer.style.display = 'block';
-    step2Div.style.display = 'block';
-    convertBtn.style.display = 'flex';
-}
-
-// Drag and Drop Events
-['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-    dropArea.addEventListener(eventName, preventDefaults, false);
-});
-
-function preventDefaults(e) {
-    e.preventDefault();
-    e.stopPropagation();
-}
-
-['dragenter', 'dragover'].forEach(eventName => {
-    dropArea.addEventListener(eventName, () => {
-        dropArea.classList.add('drag-over');
-    }, false);
-});
-
-['dragleave', 'drop'].forEach(eventName => {
-    dropArea.addEventListener(eventName, () => {
-        dropArea.classList.remove('drag-over');
-    }, false);
-});
-
-dropArea.addEventListener('drop', (e) => {
-    const dt = e.dataTransfer;
-    const files = dt.files;
-    if (files.length > 0) {
-        processFiles(files);
-    }
-}, false);
-
-dropArea.addEventListener('click', () => {
-    imageFilesInput.click();
-});
-
-imageFilesInput.addEventListener('change', (e) => {
-    if (e.target.files.length > 0) {
-        processFiles(e.target.files);
-    }
-});
-
-function handleImageToPdfReset() {
-    resetUI();
-    imageFilesInput.value = '';
-    selectedFiles = [];
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-window.handleImageToPdfReset = handleImageToPdfReset;
-
-if (resetBtn) {
-    resetBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        handleImageToPdfReset();
+    const flow = Kit.flow({
+        kind: 'image', multiple: true, maxMB: 50,
+        async onFiles(files) {
+            const problems = [];
+            for (const file of files) {
+                try {
+                    const img = await Kit.loadImage(file);
+                    const k = Math.min(1, 320 / Math.max(img.w, img.h));
+                    const thumb = Kit.draw(Kit.canvas(img.w * k, img.h * k), img, { x: 0, y: 0, w: img.w, h: img.h }, { x: 0, y: 0, w: img.w * k, h: img.h * k });
+                    img.release();
+                    items.push({ id: String(++uid), file, w: img.w, h: img.h, thumb });
+                } catch (e) { problems.push(Kit.explain(e)); }
+            }
+            if (!items.length) throw new Kit.UserError(problems.join(' '));
+            render();
+            if (problems.length) setTimeout(() => flow.showAlert('error', problems.join(' ')));
+        },
+        onReset() { items = []; render(); }
     });
-}
 
-convertBtn.addEventListener('click', async () => {
-    if (selectedFiles.length === 0) {
-        if (window.Toast) window.Toast.warning('Pilih file gambar terlebih dahulu.');
-        else alert('Pilih file gambar terlebih dahulu.');
-        return;
+    function render() {
+        list.replaceChildren(...items.map((it, i) => el('li', { class: 'thumb', 'data-id': it.id },
+            el('span', { class: 'thumb-img drag-handle', title: 'Seret untuk mengubah urutan' }, it.thumb),
+            el('span', { class: 'thumb-no' }, String(i + 1)),
+            el('span', { class: 'thumb-name', title: it.file.name }, it.file.name),
+            el('span', { class: 'thumb-actions' },
+                el('button', { type: 'button', class: 'btn btn-icon', 'aria-label': `Majukan ${it.file.name}`, disabled: i === 0, onclick: () => shift(i, -1) }, icon('fa-arrow-left')),
+                el('button', { type: 'button', class: 'btn btn-icon btn-danger', 'aria-label': `Hapus ${it.file.name}`, onclick: () => remove(i) }, icon('fa-trash')),
+                el('button', { type: 'button', class: 'btn btn-icon', 'aria-label': `Mundurkan ${it.file.name}`, disabled: i === items.length - 1, onclick: () => shift(i, 1) }, icon('fa-arrow-right'))))));
+        $('summary').textContent = `${items.length} gambar, ${Kit.formatBytes(items.reduce((n, i) => n + i.file.size, 0))}. Satu gambar menjadi satu halaman, sesuai urutan nomor.`;
+        runBtn.lastElementChild.textContent = `Buat PDF ${items.length} halaman`;
     }
+    function shift(i, d) { if (Kit.moveItem(items, i, d)) render(); }
+    function remove(i) { items.splice(i, 1); if (items.length) render(); else flow.reset(); }
 
-    const pageSize = pageSizeSelect.value;
+    Kit.sortable(list, ids => { items = ids.map(id => items.find(it => it.id === id)); render(); });
+    $('addBtn').addEventListener('click', flow.pick);
+    $('sortBtn').addEventListener('click', () => {
+        items.sort((a, b) => a.file.name.localeCompare(b.file.name, 'id', { numeric: true }));
+        render();
+    });
+    // orientasi dan tepi hanya berarti bila memakai ukuran kertas
+    const syncPaper = () => { $('paperOptions').hidden = Kit.radio('paper') === 'fit'; };
+    Kit.onRadio('paper', syncPaper);
+    syncPaper();
 
-    convertBtn.disabled = true;
-    convertBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Mengonversi...';
-    progressContainer.style.display = 'block';
-    statusP.textContent = 'Membuat dokumen PDF...';
-    progressBarFill.style.width = '10%';
-
-    try {
-        const pdfDoc = await PDFLib.PDFDocument.create();
-        
-        for (let i = 0; i < selectedFiles.length; i++) {
-            const progress = 10 + ((i / selectedFiles.length) * 80);
-            statusP.textContent = `Memproses gambar ${i + 1} dari ${selectedFiles.length}...`;
-            progressBarFill.style.width = `${progress}%`;
-
-            const file = selectedFiles[i];
-            const arrayBuffer = await file.arrayBuffer();
-            
-            // Embed gambar berdasarkan tipe
-            let image;
-            if (file.type === 'image/png') {
-                image = await pdfDoc.embedPng(arrayBuffer);
-            } else {
-                image = await pdfDoc.embedJpg(arrayBuffer);
+    /** Orientasi EXIF JPEG (1 = normal). Foto HP sering tersimpan miring dengan penanda ini. */
+    function exifOrientation(buf) {
+        const v = new DataView(buf);
+        if (v.byteLength < 4 || v.getUint16(0) !== 0xFFD8) return 1;
+        let p = 2;
+        while (p + 4 < v.byteLength) {
+            const mark = v.getUint16(p), len = v.getUint16(p + 2);
+            if (mark === 0xFFE1 && v.getUint32(p + 4) === 0x45786966) {
+                const t = p + 10, le = v.getUint16(t) === 0x4949;
+                const dir = t + v.getUint32(t + 4, le), n = v.getUint16(dir, le);
+                for (let i = 0; i < n; i++) if (v.getUint16(dir + 2 + i * 12, le) === 0x0112) return v.getUint16(dir + 10 + i * 12, le);
+                return 1;
             }
-            
-            const imgWidth = image.width;
-            const imgHeight = image.height;
-            
-            // Tentukan ukuran halaman
-            let pageWidth, pageHeight;
-            
-            if (pageSize === 'fit') {
-                // Sesuaikan dengan ukuran gambar
-                pageWidth = imgWidth;
-                pageHeight = imgHeight;
-            } else if (pageSize === 'a4') {
-                // A4: 595 x 842 points
-                pageWidth = 595;
-                pageHeight = 842;
-            } else {
-                // Letter: 612 x 792 points
-                pageWidth = 612;
-                pageHeight = 792;
-            }
-            
-            const page = pdfDoc.addPage([pageWidth, pageHeight]);
-            
-            if (pageSize === 'fit') {
-                // Gambar penuh pada halaman
-                page.drawImage(image, {
-                    x: 0,
-                    y: 0,
-                    width: pageWidth,
-                    height: pageHeight
-                });
-            } else {
-                // Fit gambar ke dalam halaman dengan mempertahankan aspect ratio
-                const scale = Math.min(
-                    (pageWidth - 40) / imgWidth,
-                    (pageHeight - 40) / imgHeight
-                );
-                
-                const scaledWidth = imgWidth * scale;
-                const scaledHeight = imgHeight * scale;
-                
-                // Center gambar
-                const x = (pageWidth - scaledWidth) / 2;
-                const y = (pageHeight - scaledHeight) / 2;
-                
-                page.drawImage(image, {
-                    x: x,
-                    y: y,
-                    width: scaledWidth,
-                    height: scaledHeight
-                });
-            }
+            if ((mark & 0xFF00) !== 0xFF00 || mark === 0xFFDA) break;
+            p += 2 + len;
         }
-
-        statusP.textContent = 'Menyimpan PDF...';
-        progressBarFill.style.width = '95%';
-
-        const pdfBytes = await pdfDoc.save();
-        
-        progressBarFill.style.width = '100%';
-
-        setTimeout(() => {
-            progressContainer.style.display = 'none';
-            previewContainer.style.display = 'none';
-            step2Div.style.display = 'none';
-            convertBtn.style.display = 'none';
-            resultInfoDiv.style.display = 'block';
-
-            setTimeout(() => {
-                resultInfoDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }, 50);
-
-            pageCountSpan.textContent = selectedFiles.length;
-            pdfSizeSpan.textContent = formatBytes(pdfBytes.length);
-
-            const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-            const url = URL.createObjectURL(blob);
-            downloadLink.href = url;
-            
-            const timestamp = new Date().getTime();
-            downloadLink.download = `images-to-pdf-${timestamp}.pdf`;
-
-            convertBtn.disabled = false;
-            convertBtn.innerHTML = '<i class="fas fa-file-pdf"></i> Konversi ke PDF';
-
-            if (window.Toast) window.Toast.success('Gambar berhasil dikonversi ke PDF.');
-        }, 300);
-
-    } catch (error) {
-        console.error('Error:', error);
-        if (window.Toast) window.Toast.error('Gagal mengonversi gambar: ' + error.message);
-        else alert('Gagal mengonversi gambar: ' + error.message);
-        statusP.textContent = `Error: ${error.message}`;
-        progressContainer.style.display = 'none';
-        convertBtn.disabled = false;
-        convertBtn.innerHTML = '<i class="fas fa-file-pdf"></i> Coba Lagi';
+        return 1;
     }
-});
+
+    async function reencode(pdf, file) {
+        const img = await Kit.loadImage(file);           // browser sudah menerapkan arah EXIF
+        const c = Kit.canvas(img.w, img.h, '#ffffff');
+        c.getContext('2d').drawImage(img, 0, 0, img.w, img.h);
+        img.release();
+        const blob = await Kit.toBlob(c, 'image/jpeg', 0.93);
+        c.width = c.height = 0;
+        return pdf.embedJpg(await blob.arrayBuffer());
+    }
+
+    /** Sisipkan file asli bila bisa (tanpa kehilangan kualitas), selain itu lewat kanvas. */
+    async function embed(pdf, file) {
+        const buf = await file.arrayBuffer();
+        const head = new Uint8Array(buf, 0, 4);
+        try {
+            if (head[0] === 0xFF && head[1] === 0xD8) {
+                let o = 1;
+                try { o = exifOrientation(buf); } catch (e) { /* EXIF rusak: anggap normal */ }
+                if (o <= 1) return await pdf.embedJpg(buf);
+            } else if (head[0] === 0x89 && head[1] === 0x50) return await pdf.embedPng(buf);
+        } catch (e) { console.warn('Sisip langsung gagal, dikodekan ulang:', e); }
+        return reencode(pdf, file);
+    }
+
+    runBtn.addEventListener('click', () => flow.run('Menyiapkan...', async ctx => {
+        const paper = Kit.radio('paper'), orient = Kit.radio('orient'), margin = MARGIN[Kit.radio('margin')];
+        const pdf = await PDFLib.PDFDocument.create();
+        for (let i = 0; i < items.length; i++) {
+            ctx.progress((i / items.length) * 90, `Menyusun gambar ${i + 1} dari ${items.length}...`);
+            await ctx.tick();
+            const img = await embed(pdf, items[i].file);
+            let W, H, m = 0;
+            if (paper === 'fit') {
+                // 96 piksel = 1 inci, dibatasi supaya halaman tidak sebesar poster
+                const k = Math.min(0.75, 1400 / Math.max(img.width, img.height));
+                W = img.width * k; H = img.height * k;
+            } else {
+                [W, H] = PAPER[paper];
+                if (orient === 'landscape' || (orient === 'auto' && img.width > img.height)) [W, H] = [H, W];
+                m = margin;
+            }
+            const k = Math.min((W - 2 * m) / img.width, (H - 2 * m) / img.height);
+            const w = img.width * k, h = img.height * k;
+            pdf.addPage([W, H]).drawImage(img, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+        }
+        ctx.progress(94, 'Menyimpan PDF...');
+        await ctx.tick();
+        const blob = new Blob([await pdf.save()], { type: 'application/pdf' });
+        flow.result({
+            title: 'PDF sudah jadi',
+            lead: `${items.length} gambar tersusun menjadi satu dokumen.`,
+            stats: [['Halaman', String(items.length)], ['Kertas', { fit: 'Mengikuti gambar', a4: 'A4', f4: 'F4 (Folio)', letter: 'Letter' }[paper]], ['Ukuran', Kit.formatBytes(blob.size)]],
+            files: [{ blob, name: items.length === 1 ? `${Kit.baseName(items[0].file.name)}.pdf` : `${Kit.baseName(items[0].file.name)} (${items.length} gambar).pdf` }],
+            label: 'Unduh PDF',
+            restart: 'Buat PDF lain'
+        });
+    }));
+})();

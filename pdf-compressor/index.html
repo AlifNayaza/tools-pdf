@@ -5,118 +5,82 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://unpkg.com;
-        worker-src 'self' blob: https://cdnjs.cloudflare.com;
+        script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
         style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com;
-        font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com;
+        font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com;
         img-src 'self' data: blob:;
-        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com;
+        connect-src 'self' data: blob: https://cdnjs.cloudflare.com https://unpkg.com https://cdn.jsdelivr.net;
+        frame-src 'self' blob:;
+        object-src 'none';
         base-uri 'self';
         form-action 'self';
     ">
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
     <meta name="referrer" content="no-referrer-when-downgrade">
-    <title>Kompres PDF ⚡</title>
+    <title>Kompres PDF | Tools PDF &amp; Gambar</title>
+    <meta name="description" content="Perkecil ukuran PDF di browser tanpa mengunggah file. Teks tetap tajam dan bisa dicari.">
     <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <meta name="theme-color" content="#00f0ff">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap"></noscript>
     <link rel="preload" as="font" type="font/woff2" crossorigin href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/webfonts/fa-solid-900.woff2">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
     <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/tool.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.1.1/css/all.min.css">
 </head>
 <body class="tool-page">
     <canvas id="backgroundCanvas"></canvas>
 
     <div class="card">
         <header class="card-header">
-            <a href="/" class="back-button"><i class="fas fa-arrow-left"></i> Kembali</a>
-            <h1>Kompres PDF ⚡</h1>
-            <p>Perkecil ukuran PDF langsung di browser. File tidak diunggah ke server. Teks dan vektor tetap tajam, hanya gambar yang dioptimalkan.</p>
+            <a href="/" class="back-link"><i class="fas fa-arrow-left" aria-hidden="true"></i> Semua alat</a>
+            <h1><span class="card-icon"><i class="fas fa-compress" aria-hidden="true"></i></span> Kompres PDF</h1>
+            <p>Perkecil ukuran PDF supaya mudah dikirim. Teks tetap tajam, hanya gambarnya yang dikecilkan.</p>
         </header>
-        <main class="card-body">
-            <!-- Langkah 1: Pilih file -->
-            <div class="step" id="step1">
-                <label for="pdfFile"><span class="step-no">1</span> Pilih file PDF</label>
-                <label for="pdfFile" class="file-label" id="dropArea">
-                    <div class="file-label-icon"><i class="fas fa-file-pdf"></i></div>
-                    <span>Pilih File PDF</span>
-                    <small>Atau drag &amp; drop di sini &bull; Maks. 100MB</small>
+        <ol class="stepper" aria-label="Langkah"><li data-stage="upload">Pilih file</li><li data-stage="setup">Pilih tingkat</li><li data-stage="result">Unduh</li></ol>
+
+        <main class="card-body" id="main-content" tabindex="-1">
+            <div class="alert" id="stageAlert" role="alert" hidden></div>
+            <!-- 1. Pilih file -->
+            <section class="stage" id="stageUpload" aria-label="Pilih file">
+                <input type="file" id="fileInput" class="sr-only" accept=".pdf,application/pdf">
+                <label for="fileInput" class="dropzone" id="dropArea">
+                    <span class="dropzone-icon"><i class="fas fa-file-pdf" aria-hidden="true"></i></span>
+                    <strong class="pointer-only">Tarik file PDF ke sini, atau</strong>
+                    <span class="btn btn-primary btn-lg"><i class="fas fa-folder-open" aria-hidden="true"></i> Pilih file PDF</span>
+                    <small>Satu file PDF, maksimal 200 MB.<span class="pointer-only"> Bisa juga tempel dengan Ctrl+V.</span></small>
                 </label>
-                <input type="file" id="pdfFile" accept=".pdf" hidden>
-            </div>
-
-            <!-- Info file -->
-            <div class="file-info" id="fileInfo" style="display:none;">
-                <p><strong>NAMA FILE:</strong> <span id="fileName"></span></p>
-                <p><strong>UKURAN:</strong> <span id="fileSize"></span></p>
-                <p><strong>HALAMAN:</strong> <span id="filePages">...</span></p>
-            </div>
-
-            <!-- Langkah 2: Pilih tingkat -->
-            <div class="step" id="step2" style="display:none;">
-                <label><span class="step-no">2</span> Pilih tingkat kompresi</label>
-                <div class="level-group" role="radiogroup" aria-label="Tingkat kompresi">
-                    <label class="level-card">
-                        <input type="radio" name="level" value="ringan">
-                        <span class="level-body">
-                            <span class="level-title">Ringan</span>
-                            <span class="level-desc">Kualitas hampir sama persis. Cocok untuk dokumen penting.</span>
-                            <span class="level-tag">Hemat kecil</span>
-                        </span>
-                    </label>
-                    <label class="level-card">
-                        <input type="radio" name="level" value="seimbang" checked>
-                        <span class="level-body">
-                            <span class="level-title">Seimbang</span>
-                            <span class="level-desc">Pilihan terbaik untuk kebanyakan PDF. Tidak terlihat bedanya.</span>
-                            <span class="level-tag level-tag-rec">Disarankan</span>
-                        </span>
-                    </label>
-                    <label class="level-card">
-                        <input type="radio" name="level" value="maksimal">
-                        <span class="level-body">
-                            <span class="level-title">Maksimal</span>
-                            <span class="level-desc">Gambar sedikit lebih lembut (~15%), untuk PDF yang sulit mengecil.</span>
-                            <span class="level-tag">Hemat besar</span>
-                        </span>
-                    </label>
+                <p class="privacy"><i class="fas fa-lock" aria-hidden="true"></i> File diproses di perangkat Anda dan tidak diunggah ke server.</p>
+            </section>
+            <div class="file-bar" id="fileBar" hidden></div>
+            <!-- 2. Atur -->
+            <section class="stage" id="stageSetup" aria-label="Atur" hidden>
+                <fieldset class="field">
+                    <legend>Seberapa kecil?</legend>
+                    <div class="choices choices-3">
+                        <label class="choice"><input type="radio" name="level" value="ringan"><span><strong>Ringan</strong><small>Kualitas nyaris sama. Untuk dicetak.</small></span></label>
+                        <label class="choice"><input type="radio" name="level" value="seimbang" checked><span><strong>Seimbang <em>Disarankan</em></strong><small>Jauh lebih kecil dan tetap jelas di layar.</small></span></label>
+                        <label class="choice"><input type="radio" name="level" value="maksimal"><span><strong>Maksimal</strong><small>Sekecil mungkin. Gambar sedikit lebih lembut.</small></span></label>
+                    </div>
+                </fieldset>
+                <div class="action-bar">
+                    <button type="button" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-compress" aria-hidden="true"></i> <span>Kompres PDF</span></button>
                 </div>
-                <p class="step-hint"><i class="fas fa-info-circle"></i> Tingkat hanya memengaruhi gambar di dalam PDF. PDF yang isinya teks saja tidak akan berubah ukurannya.</p>
-            </div>
+            </section>
 
-            <!-- Tombol kompres -->
-            <button id="compressBtn" class="action-btn" style="display:none;">
-                <i class="fas fa-cogs"></i> Mulai Kompresi
-            </button>
+            <!-- Proses -->
+            <section class="stage work" id="stageWork" aria-label="Memproses" hidden>
+                <p id="workStatus" role="status" aria-live="polite">Memproses...</p>
+                <div class="meter" id="workMeter" role="progressbar" aria-label="Kemajuan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="workFill"></span></div>
+                <button type="button" class="btn" id="workCancel"><i class="fas fa-xmark" aria-hidden="true"></i> Batalkan</button>
+            </section>
 
-            <!-- Progress -->
-            <div class="progress-container" id="progressContainer" style="display:none;">
-                <p id="status" class="status-text">Mengompres...</p>
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" id="progressBarFill"></div>
-                </div>
-            </div>
-
-            <!-- Hasil -->
-            <div class="result-info" id="resultInfo" style="display:none;">
-                <h2>Kompresi Selesai</h2>
-                <div class="stats">
-                    <p>Ukuran asli <strong id="originalSize">—</strong></p>
-                    <p>Ukuran baru <strong id="newSize">—</strong></p>
-                    <p class="savings">Hemat <strong id="sizeSavings">—</strong></p>
-                </div>
-                <p id="compressNote" class="result-note"></p>
-                <a id="downloadLink" class="download-link">
-                    <i class="fas fa-download"></i> Unduh file
-                </a>
-                <button type="button" id="retryBtn" class="reset-btn" style="display:none;"><i class="fas fa-sliders-h"></i> Coba tingkat lain</button>
-                <button type="button" id="resetBtn" class="reset-btn" onclick="window.handlePdfCompressorReset && window.handlePdfCompressorReset()"><i class="fas fa-redo"></i> Kompres file lain</button>
-            </div>
+            <!-- 3. Hasil, diisi oleh kit.js -->
+            <section class="stage" id="stageResult" aria-label="Hasil" hidden></section>
         </main>
     </div>
 
@@ -125,10 +89,10 @@
     <script defer src="../js/shared/security.js"></script>
     <script defer src="../js/shared/toast.js"></script>
     <script defer src="../js/shared/pwa.js"></script>
-    <script defer src="../js/shared/file-validator.js"></script>
     <script defer src="../js/shared/canvas-animation.js"></script>
     <script defer src="../js/shared/navbar.js"></script>
     <script defer src="../js/shared/tool-ui.js"></script>
+    <script defer src="../js/shared/kit.js"></script>
     <script defer src="../js/tools/pdf-compressor.js"></script>
 </body>
 </html>
