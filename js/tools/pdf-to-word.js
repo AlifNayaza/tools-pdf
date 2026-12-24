@@ -331,7 +331,7 @@
         if (ocrFailed) notes.push('Pembaca teks gagal dimuat (perlu internet saat pertama kali), jadi halaman scan dimasukkan sebagai gambar.');
         if (st.ocrPages) notes.push(`${st.ocrPages} halaman dibaca dari gambar. Periksa ejaannya, terutama tulisan kecil, angka, dan tabel.`);
         if (st.scannedPages && !ocrFailed) notes.push(`${st.scannedPages} halaman dimasukkan sebagai gambar karena ${options.ocr ? 'tidak ada teks yang terbaca' : 'pembacaan teks dimatikan'}.`);
-        notes.push('Warna teks dan rumus tidak ikut. Buka hasilnya di Word untuk memeriksa tata letak.');
+        notes.push('Rumus dan grafik vektor tidak ikut. Buka hasilnya di Word untuk memeriksa tata letak.');
 
         flow.result({
             title: 'Dokumen Word sudah jadi',

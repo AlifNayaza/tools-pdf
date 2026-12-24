@@ -19,6 +19,11 @@
     /* ------------------------------------------------------------------ */
 
     const LINE_FACTOR = 1.15;   // tinggi baris single Word untuk Times New Roman / Arial
+    // tinggi baris single beberapa font lain berbeda; dipakai agar jarak antarbaris di Word sama dengan PDF
+    const FONT_LINE = { 'calibri': 1.22, 'cambria': 1.17, 'tahoma': 1.207, 'verdana': 1.215, 'segoe ui': 1.33, 'georgia': 1.136, 'courier new': 1.133 };
+    const lineFactor = family => FONT_LINE[String(family || '').toLowerCase()] || LINE_FACTOR;
+    const DESCENT = 0.216;      // jarak garis dasar huruf ke bawah baris, relatif terhadap ukuran font
+    const luma = hex => (0.299 * parseInt(hex.slice(0, 2), 16) + 0.587 * parseInt(hex.slice(2, 4), 16) + 0.114 * parseInt(hex.slice(4, 6), 16)) / 255;
     const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
     const round1 = v => Math.round(v * 10) / 10;
     const twips = pt => Math.round(pt * 20);
@@ -66,6 +71,15 @@
             'Arial': 'Arial', 'Helvetica': 'Arial', 'Courier New': 'Courier New', 'Courier': 'Courier New',
             'Symbol': 'Symbol', 'Cambria Math': 'Cambria Math', 'Calibri': 'Calibri', 'Cambria': 'Cambria'
         };
+        // Font bebas yang tidak ada di Windows/Word: pakai padanan yang lebar hurufnya paling dekat
+        const key = n.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (/^(liberationmono|dejavusansmono|notosansmono|nimbusmono|cousine|freemono|cmtt|lmmono)/.test(key)) return 'Courier New';
+        if (/^dejavusans/.test(key)) return 'Verdana';
+        if (/^dejavuserif/.test(key)) return 'Georgia';
+        if (/^(liberationsans|nimbussan|arimo|freesans|texgyreheros)/.test(key)) return 'Arial';
+        if (/^(liberationserif|nimbusrom|tinos|freeserif|texgyretermes|stix|cm(r|mi|sy|ex|bx|ti|sl|csc)\d|lmroman|sf(rm|bx|ti)\d)/.test(key)) return 'Times New Roman';
+        if (key === 'carlito') return 'Calibri';
+        if (key === 'caladea') return 'Cambria';
         for (const k of Object.keys(map)) if (n.toLowerCase() === k.toLowerCase()) return map[k];
         return n;
     }
@@ -103,6 +117,314 @@
     /* 1. Ambil data mentah satu halaman dari PDF.js                       */
     /* ------------------------------------------------------------------ */
 
+    /**
+     * Baca semua goresan vektor pada halaman: garis datar/tegak, bidang berwarna, dan posisi+warna setiap teks.
+     * Koordinat hasil memakai koordinat halaman (y ke bawah).
+     */
+    function readVectors(opList, viewport, pdfjsLib) {
+        const Util = pdfjsLib.Util, OPS = pdfjsLib.OPS;
+        const h = [], v = [], fills = [], shows = [];
+        const hex = a => a && a.length >= 3 ? Array.from(a).slice(0, 3).map(n => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0')).join('').toUpperCase() : null;
+        let st = { ctm: [1, 0, 0, 1, 0, 0], fill: '000000', stroke: '000000', lw: 1, font: 0, cs: 0, ws: 0, hs: 1, rise: 0, lead: 0, clip: null, fa: 1, sa: 1 };
+        // warna transparan dicampur dengan putih kertas
+        const mix = (c, a) => !c || a >= 0.995 ? c : hex([0, 2, 4].map(i => 255 - (255 - parseInt(c.slice(i, i + 2), 16)) * a));
+        const stack = [];
+        let tm = [1, 0, 0, 1, 0, 0], tx = 0, ty = 0, lx = 0, ly = 0;
+        let clipNext = false;
+        let path = [], sub = 0, full = Util.transform(viewport.transform, st.ctm);
+        const setCtm = m => { st.ctm = m; full = Util.transform(viewport.transform, m); };
+        const pop = () => { if (stack.length) { st = stack.pop(); full = Util.transform(viewport.transform, st.ctm); } };
+        const pt = (x, y) => [full[0] * x + full[2] * y + full[4], full[1] * x + full[3] * y + full[5]];
+        const addLine = (a, b, t, c) => {
+            const dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]), lim = Math.max(0.8, t * 0.5);
+            t = Math.max(0.25, t);
+            if (dy <= lim && dx >= 2 && dx > dy) h.push({ x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), y: (a[1] + b[1]) / 2, t, c });
+            else if (dx <= lim && dy >= 2) v.push({ y0: Math.min(a[1], b[1]), y1: Math.max(a[1], b[1]), x: (a[0] + b[0]) / 2, t, c });
+        };
+        const applyClip = () => {
+            if (!clipNext) return;
+            clipNext = false;
+            if (!path.length) return;
+            const xs = [].concat(...path.map(s => [s.a[0], s.b[0]])), ys = [].concat(...path.map(s => [s.a[1], s.b[1]]));
+            const c = st.clip || [-1e6, -1e6, 1e6, 1e6];
+            st.clip = [Math.max(c[0], Math.min(...xs)), Math.max(c[1], Math.min(...ys)), Math.min(c[2], Math.max(...xs)), Math.min(c[3], Math.max(...ys))];
+        };
+        const addFill = (x0, y0, x1, y1, c) => {
+            if (st.clip) { x0 = Math.max(x0, st.clip[0]); y0 = Math.max(y0, st.clip[1]); x1 = Math.min(x1, st.clip[2]); y1 = Math.min(y1, st.clip[3]); }
+            if (x1 <= x0 || y1 <= y0) return;
+            const w = x1 - x0, hh = y1 - y0;
+            if (hh <= 2.6 && w >= 2 && w > hh) h.push({ x0, x1, y: (y0 + y1) / 2, t: Math.max(0.25, hh), c });
+            else if (w <= 2.6 && hh >= 2) v.push({ y0, y1, x: (x0 + x1) / 2, t: Math.max(0.25, w), c });
+            else if (w >= 6 && hh >= 5) fills.push({ x0, y0, x1, y1, c });
+        };
+        const paint = (doFill, doStroke, close) => {
+            const sc = Math.hypot(st.ctm[0], st.ctm[1]) || 1;
+            const bySub = new Map();
+            path.forEach(s => { if (!bySub.has(s.sub)) bySub.set(s.sub, []); bySub.get(s.sub).push(s); });
+            bySub.forEach(list => {
+                const curved = list.some(s => s.curve);
+                const xs = [], ys = [];
+                list.forEach(s => { xs.push(s.a[0], s.b[0]); ys.push(s.a[1], s.b[1]); });
+                const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+                const isRect = list[0].rect;
+                if (doFill) {
+                    const straight = s => !s.curve && (Math.abs(s.a[0] - s.b[0]) < 0.8 || Math.abs(s.a[1] - s.b[1]) < 0.8);
+                    // persegi, termasuk yang sudutnya membulat
+                    const axis = isRect || (!curved ? list.every(straight)
+                        : list.reduce((n, s) => n + (straight(s) ? Math.abs(s.a[0] - s.b[0]) + Math.abs(s.a[1] - s.b[1]) : 0), 0) >= (x1 - x0 + y1 - y0) * 1.2);
+                    if (axis && st.fa > 0.02) addFill(x0, y0, x1, y1, mix(st.fill, st.fa));
+                }
+                if (doStroke && st.sa > 0.02) {
+                    const t = st.lw * sc, ink = mix(st.stroke, st.sa);
+                    if (isRect) {
+                        addLine([x0, y0], [x1, y0], t, ink); addLine([x0, y1], [x1, y1], t, ink);
+                        addLine([x0, y0], [x0, y1], t, ink); addLine([x1, y0], [x1, y1], t, ink);
+                    } else {
+                        list.forEach(s => { if (!s.curve) addLine(s.a, s.b, t, ink); });
+                        if (close && list.length > 1) addLine(list[list.length - 1].b, list[0].a, t, ink);
+                    }
+                }
+            });
+            applyClip();
+            path = [];
+        };
+        for (let i = 0; i < opList.fnArray.length; i++) {
+            const fn = opList.fnArray[i], args = opList.argsArray[i];
+            switch (fn) {
+                case OPS.save: stack.push(Object.assign({}, st)); break;
+                case OPS.restore: pop(); break;
+                case OPS.transform: setCtm(Util.transform(st.ctm, args)); break;
+                case OPS.paintFormXObjectBegin: stack.push(Object.assign({}, st)); if (args && args[0]) setCtm(Util.transform(st.ctm, args[0])); break;
+                case OPS.paintFormXObjectEnd: pop(); break;
+                case OPS.setLineWidth: st.lw = args[0]; break;
+                case OPS.setGState: (args[0] || []).forEach(([k, val]) => { if (k === 'ca') st.fa = val; else if (k === 'CA') st.sa = val; }); break;
+                case OPS.setFillRGBColor: st.fill = hex(args); break;
+                case OPS.setStrokeRGBColor: st.stroke = hex(args); break;
+                case OPS.setFillColorN: st.fill = null; break;
+                case OPS.setStrokeColorN: st.stroke = null; break;
+                case OPS.constructPath: {
+                    const ops = args[0], co = args[1];
+                    let k = 0, c = [0, 0], start = c;
+                    for (const op of ops) {
+                        if (op === OPS.moveTo) { c = start = pt(co[k++], co[k++]); sub++; }
+                        else if (op === OPS.lineTo) { const n = pt(co[k++], co[k++]); path.push({ sub, a: c, b: n }); c = n; }
+                        else if (op === OPS.rectangle) {
+                            const x = co[k++], y = co[k++], w = co[k++], hh = co[k++];
+                            path.push({ sub: ++sub, rect: true, a: pt(x, y), b: pt(x + w, y + hh) });
+                            c = start = pt(x, y); sub++;
+                        } else if (op === OPS.curveTo || op === OPS.curveTo2 || op === OPS.curveTo3) {
+                            k += op === OPS.curveTo ? 6 : 4;
+                            const n = pt(co[k - 2], co[k - 1]); path.push({ sub, a: c, b: n, curve: true }); c = n;
+                        } else if (op === OPS.closePath) { path.push({ sub, a: c, b: start }); c = start; }
+                    }
+                    break;
+                }
+                case OPS.stroke: paint(false, true); break;
+                case OPS.closeStroke: paint(false, true, true); break;
+                case OPS.fill: case OPS.eoFill: paint(true, false); break;
+                case OPS.fillStroke: case OPS.eoFillStroke: paint(true, true); break;
+                case OPS.closeFillStroke: case OPS.closeEOFillStroke: paint(true, true, true); break;
+                case OPS.clip: case OPS.eoClip: clipNext = true; break;
+                case OPS.endPath: applyClip(); path = []; break;
+                // teks: hanya posisi awal-akhir dan warnanya
+                case OPS.beginText: tm = [1, 0, 0, 1, 0, 0]; tx = ty = lx = ly = 0; break;
+                case OPS.setFont: st.fontId = args[0]; st.font = args[1]; break;
+                case OPS.setCharSpacing: st.cs = args[0]; break;
+                case OPS.setWordSpacing: st.ws = args[0]; break;
+                case OPS.setHScale: st.hs = args[0] / 100; break;
+                case OPS.setTextRise: st.rise = args[0]; break;
+                case OPS.setLeading: st.lead = -args[0]; break;
+                case OPS.setTextMatrix: tm = args.length === 1 ? args[0] : args; tx = ty = lx = ly = 0; break;
+                case OPS.moveText: tx = lx += args[0]; ty = ly += args[1]; break;
+                case OPS.setLeadingMoveText: st.lead = args[1]; tx = lx += args[0]; ty = ly += args[1]; break;
+                case OPS.nextLine: tx = lx; ty = ly += st.lead; break;
+                case OPS.showText: {
+                    let adv = 0;
+                    for (const g of args[0] || []) {
+                        if (typeof g === 'number') adv -= g * st.font / 1000;
+                        else if (g) adv += (g.width || 0) * st.font / 1000 + (g.isSpace ? st.ws : 0) + st.cs;
+                    }
+                    const at = x => pt(tm[0] * x + tm[2] * (ty + st.rise) + tm[4], tm[1] * x + tm[3] * (ty + st.rise) + tm[5]);
+                    const a = at(tx); tx += adv * st.hs; const b = at(tx);
+                    shows.push({ x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), y: a[1], c: mix(st.fill, st.fa), font: st.fontId });
+                    break;
+                }
+                default:
+            }
+        }
+        return { h, v, fills, shows };
+    }
+
+    /** Pasangkan goresan teks (warna dan font asli) ke potongan teks berdasarkan posisinya. */
+    function matchShownText(items, shows, apply) {
+        const rows = new Map();
+        shows.forEach(s => {
+            const k = Math.round(s.y);
+            if (!rows.has(k)) rows.set(k, []);
+            rows.get(k).push(s);
+        });
+        items.forEach(it => {
+            if (it.blank) return;
+            let best = null, bo = 0;
+            for (let k = Math.round(it.y) - 1; k <= Math.round(it.y) + 1; k++) (rows.get(k) || []).forEach(s => {
+                const o = Math.min(s.x1, it.x1) - Math.max(s.x0, it.x);
+                if (o > bo) { bo = o; best = s; }
+            });
+            if (best) apply(it, best);
+        });
+    }
+
+    /** Satukan potongan garis yang segaris dan bersambung (Word menggambar garis tabel per sel). */
+    function mergeSegments(segs, pos, a, b) {
+        if (segs.length > 20000) return [];
+        const out = [];
+        const sorted = segs.slice().sort((p, q) => p[pos] - q[pos]);
+        for (let i = 0; i < sorted.length;) {
+            let j = i + 1;
+            while (j < sorted.length && sorted[j][pos] - sorted[j - 1][pos] <= 0.6 && sorted[j][pos] - sorted[i][pos] <= 1.6) j++;
+            let cur = null;
+            sorted.slice(i, j).sort((p, q) => p[a] - q[a]).forEach(s => {
+                if (cur && s[a] <= cur[b] + 3) {
+                    if (s[b] - s[a] > cur.longest) { cur.longest = s[b] - s[a]; cur.c = s.c; }
+                    cur[b] = Math.max(cur[b], s[b]); cur.t = Math.max(cur.t, s.t);
+                } else { cur = Object.assign({ longest: s[b] - s[a] }, s); out.push(cur); }
+            });
+            i = j;
+        }
+        return out.filter(s => s[b] - s[a] >= 4);
+    }
+
+    /** Garis tipis tepat di bawah tulisan, selebar tulisannya = garis bawah (bukan garis pemisah). */
+    function markUnderlines(items, segs, vsegs) {
+        const used = new Set();
+        const text = items.filter(it => !it.blank);
+        segs.forEach(r => {
+            if (r.t > 2.4) return;
+            // sisi bawah kotak kecil (mis. jawaban berbingkai), bukan garis bawah
+            if (vsegs.some(v => (Math.abs(v.x - r.x0) < 1.5 || Math.abs(v.x - r.x1) < 1.5) && Math.abs(v.y1 - r.y) < 1.5)) return;
+            const hit = text.filter(it => r.y >= it.y - it.size * 0.02 && r.y <= it.y + it.size * 0.3 &&
+                Math.min(r.x1, it.x1) - Math.max(r.x0, it.x) >= it.w * 0.6);
+            if (!hit.length) return;
+            const x0 = Math.min(...hit.map(it => it.x)), x1 = Math.max(...hit.map(it => it.x1));
+            if (r.x0 < x0 - 5 || r.x1 > x1 + 5) return;
+            hit.forEach(it => { it.underline = true; });
+            used.add(r);
+        });
+        return used;
+    }
+
+    /**
+     * Susun kisi tabel dari garis-garis yang saling bersentuhan. Setiap sel tahu kolom, baris, gabungan sel,
+     * garis tepi, dan warna latarnya, jadi isi sel tidak perlu ditebak dari posisi teks.
+     */
+    function detectGrids(hs, vs, fills, W, H) {
+        const used = new Set(), grids = [];
+        if (!hs.length || !vs.length || hs.length * vs.length > 4e6) return { grids, used };
+        const parent = hs.concat(vs).map((_, i) => i);
+        const find = i => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+        const T = 2.5;
+        hs.forEach((h, i) => vs.forEach((v, j) => {
+            if (v.x >= h.x0 - T && v.x <= h.x1 + T && h.y >= v.y0 - T && h.y <= v.y1 + T) parent[find(i)] = find(hs.length + j);
+        }));
+        const comps = new Map();
+        hs.concat(vs).forEach((s, i) => {
+            const r = find(i);
+            if (!comps.has(r)) comps.set(r, { h: [], v: [] });
+            comps.get(r)[i < hs.length ? 'h' : 'v'].push(s);
+        });
+        const cluster = vals => {
+            const out = [];
+            vals.sort((a, b) => a - b).forEach(x => {
+                const c = out[out.length - 1];
+                if (c && x - c[0] <= 4) c.push(x); else out.push([x]);
+            });
+            return out.map(c => c.reduce((a, b) => a + b, 0) / c.length);
+        };
+        comps.forEach(cp => {
+            if (cp.h.length < 2 || !cp.v.length) return;
+            const xs = cluster(cp.v.map(v => v.x)), ys = cluster(cp.h.map(h => h.y));
+            // tabel tanpa garis tepi luar: pakai ujung garis datar/tegak sebagai tepi
+            const hx0 = Math.min(...cp.h.map(h => h.x0)), hx1 = Math.max(...cp.h.map(h => h.x1));
+            const vy0 = Math.min(...cp.v.map(v => v.y0)), vy1 = Math.max(...cp.v.map(v => v.y1));
+            if (hx0 < xs[0] - 8) xs.unshift(hx0);
+            if (hx1 > xs[xs.length - 1] + 8) xs.push(hx1);
+            if (vy0 < ys[0] - 8) ys.unshift(vy0);
+            if (vy1 > ys[ys.length - 1] + 8) ys.push(vy1);
+            const C = xs.length - 1, R = ys.length - 1;
+            if (C < 1 || R < 1 || C * R > 6000 || C > 60) return;
+            const x0 = xs[0], x1 = xs[C], y0 = ys[0], y1 = ys[R];
+            if (x1 - x0 < 40 || y1 - y0 < 11) return;
+            if (C * R <= 2 && (y1 - y0 > H * 0.88)) return;     // bingkai halaman, bukan tabel
+
+            const cover = (list, pos, at, a, b, lo, hi) => {
+                let sum = 0, best = null, bl = 0;
+                list.forEach(s => {
+                    if (Math.abs(s[pos] - at) > 4) return;
+                    const o = Math.min(s[b], hi) - Math.max(s[a], lo);
+                    if (o > 0) { sum += o; if (o > bl) { bl = o; best = s; } }
+                });
+                return sum >= (hi - lo) * 0.55 ? { t: best.t, c: best.c || '000000' } : null;
+            };
+            const vb = [], hb = [];
+            for (let r = 0; r < R; r++) { vb.push([]); for (let c = 0; c <= C; c++) vb[r].push(cover(cp.v, 'x', xs[c], 'y0', 'y1', ys[r], ys[r + 1])); }
+            for (let r = 0; r <= R; r++) { hb.push([]); for (let c = 0; c < C; c++) hb[r].push(cover(cp.h, 'y', ys[r], 'x0', 'x1', xs[c], xs[c + 1])); }
+
+            const owner = Array.from({ length: R }, () => new Array(C).fill(null));
+            const cells = [];
+            for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+                if (owner[r][c]) continue;
+                let cs = 1, rs = 1;
+                while (c + cs < C && !owner[r][c + cs] && !vb[r][c + cs]) cs++;
+                const canGrow = rr => {
+                    for (let k = c; k < c + cs; k++) if (owner[rr][k] || hb[rr][k] || (k > c && vb[rr][k])) return false;
+                    return true;
+                };
+                while (r + rs < R && canGrow(r + rs)) rs++;
+                const cell = {
+                    r, c, rs, cs, x0: xs[c], x1: xs[c + cs], y0: ys[r], y1: ys[r + rs], shade: null,
+                    bd: { top: hb[r][c], bottom: hb[r + rs][c], left: vb[r][c], right: vb[r][c + cs] }
+                };
+                // latar sel sering digambar per potongan: jumlahkan luasnya per warna, yang terakhir menang
+                const area = (cell.x1 - cell.x0) * (cell.y1 - cell.y0), sums = new Map();
+                fills.forEach(f => {
+                    const w = Math.min(f.x1, cell.x1) - Math.max(f.x0, cell.x0), hh = Math.min(f.y1, cell.y1) - Math.max(f.y0, cell.y0);
+                    if (w <= 0 || hh <= 0 || (f.x1 - f.x0 > W * 0.95 && f.y1 - f.y0 > H * 0.8)) return;
+                    const sum = (sums.get(f.c) || 0) + w * hh;
+                    sums.set(f.c, sum);
+                    if (sum >= area * 0.55) cell.shade = f.c && f.c !== 'FFFFFF' ? f.c : null;
+                });
+                for (let i = r; i < r + rs; i++) for (let k = c; k < c + cs; k++) owner[i][k] = cell;
+                cells.push(cell);
+            }
+            grids.push({ x0, x1, y0, y1, xs, ys, cells, owner, segs: cp.h.concat(cp.v) });
+        });
+        // kotak di dalam kotak: pakai tabelnya, bukan bingkai luarnya; kotak kecil di dalam sel diabaikan
+        const inside = (a, b) => a !== b && a.x0 >= b.x0 - 1 && a.x1 <= b.x1 + 1 && a.y0 >= b.y0 - 1 && a.y1 <= b.y1 + 1;
+        const outer = grids.filter(g => !(g.cells.length <= 2 && grids.some(o => o.cells.length > 2 && inside(o, g))));
+        const keep = outer.filter(g => !outer.some(o => inside(g, o)));
+        keep.forEach(g => { g.segs.forEach(s => used.add(s)); delete g.segs; });
+        keep.push(...colorBoxes(fills, keep, W, H));
+        return { grids: keep, used };
+    }
+
+    /** Kotak berwarna tanpa garis (judul berlatar, catatan, blok kode) = tabel satu sel dengan warna latar. */
+    function colorBoxes(fills, grids, W, H) {
+        const hit = (a, b, m) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > m && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > m;
+        const cand = fills.filter(f => f.c && luma(f.c) < 0.985 && f.x1 - f.x0 >= 60 && f.y1 - f.y0 >= 11 && f.y1 - f.y0 < H * 0.6 && !(f.x1 - f.x0 > W * 0.95 && f.y1 - f.y0 > H * 0.3))
+            .filter(f => !grids.some(g => hit(f, g, 1)))
+            .sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0));
+        const out = [];
+        if (cand.length > 300) return out;
+        cand.forEach(f => { if (!out.some(o => hit(f, o, 1))) out.push(f); });
+        // berdampingan atau bertumpuk banyak = tabel tanpa garis; biarkan deteksi kolom yang menanganinya
+        const beside = f => out.some(o => o !== f && Math.min(o.y1, f.y1) - Math.max(o.y0, f.y0) > 3);
+        const touching = f => out.filter(o => o !== f && Math.abs(o.x0 - f.x0) < 2 && Math.abs(o.x1 - f.x1) < 2 && (Math.abs(o.y0 - f.y1) < 1.5 || Math.abs(o.y1 - f.y0) < 1.5)).length;
+        return out.filter(f => !beside(f) && touching(f) < 2).map(f => {
+            const cell = { r: 0, c: 0, rs: 1, cs: 1, x0: f.x0, x1: f.x1, y0: f.y0, y1: f.y1, shade: f.c, bd: { top: null, bottom: null, left: null, right: null } };
+            return { color: true, x0: f.x0, x1: f.x1, y0: f.y0, y1: f.y1, xs: [f.x0, f.x1], ys: [f.y0, f.y1], cells: [cell], owner: [[cell]] };
+        });
+    }
+
     /** Ambil objek gambar yang sudah didekode PDF.js; tunggu sebentar bila belum siap. */
     function getImageObj(page, im) {
         if (im.inline) return Promise.resolve(im.inline);
@@ -110,8 +432,10 @@
             let done = false;
             const finish = v => { if (!done) { done = true; resolve(v); } };
             try {
-                if (page.objs.has(im.id)) return finish(page.objs.get(im.id));
-                page.objs.get(im.id, finish);
+                // gambar yang dipakai di beberapa halaman (logo, stempel) disimpan terpisah
+                const store = /^g_/.test(im.id) ? page.commonObjs : page.objs;
+                if (store.has(im.id)) return finish(store.get(im.id));
+                store.get(im.id, finish);
             } catch (e) { return finish(null); }
             setTimeout(() => finish(null), 4000);
         });
@@ -126,6 +450,15 @@
         const tc = await page.getTextContent({ normalizeWhitespace: false });
         let opList = null;
         try { opList = await page.getOperatorList(); } catch (e) { /* lanjut tanpa gambar/font */ }
+
+        // Font dimuat terpisah dari teksnya. Tanpa ditunggu, nama, tebal, dan miring hilang di halaman-halaman awal.
+        const fontIds = new Set(Object.keys(tc.styles || {}));
+        if (opList) opList.fnArray.forEach((fn, i) => { if (fn === OPS.setFont) fontIds.add(opList.argsArray[i][0]); });
+        await Promise.all(Array.from(fontIds).filter(n => /^g_/.test(n)).map(name => new Promise(resolve => {
+            const timer = setTimeout(resolve, 3000);
+            const done = () => { clearTimeout(timer); resolve(); };
+            try { if (opList && !page.commonObjs.has(name)) page.commonObjs.get(name, done); else done(); } catch (e) { done(); }
+        })));
 
         // Info font (nama asli, tebal, miring)
         const fontCache = {};
@@ -143,6 +476,7 @@
             if (/bold|black|heavy|semibold|demi/i.test(name)) bold = true;
             if (/italic|oblique/i.test(name)) italic = true;
             return (fontCache[fontName] = {
+                known: !!name,
                 family: normalizeFontName(name, style.fontFamily),
                 bold, italic
             });
@@ -157,11 +491,26 @@
             // teks vertikal/miring tajam tidak dipetakan ke aliran paragraf
             if (Math.abs(m[1]) > Math.abs(m[0]) * 0.5) continue;
             const fi = fontInfo(it.fontName);
-            const w = Math.abs(it.width) || 0;
-            items.push({
-                str: cleanText(it.str), x: m[4], y: m[5], w, x1: m[4] + w, size,
-                family: fi.family, bold: fi.bold, italic: fi.italic, link: null
-            });
+            let w = Math.abs(it.width) || 0, x = m[4], str = cleanText(it.str);
+            // simbol yang sudah menjadi karakter biasa tidak ada di font Symbol/Wingdings
+            if (/symbol|wingdings|webdings/i.test(fi.family) && !/[\uE000-\uF8FF]/.test(str)) fi.family = 'Arial';
+            const base = { fontId: it.fontName, y: m[5], size, family: fi.family, bold: fi.bold, italic: fi.italic, link: null };
+            if (!str.trim()) { items.push(Object.assign(base, { str: ' ', x, w, x1: x + w, blank: true })); continue; }
+            // Spasi di tepi dicatat sebagai penanda supaya x dan x1 tepat di tepi huruf (penting untuk kolom dan margin)
+            const lead = /^\s*/.exec(str)[0].length, trail = /\s*$/.exec(str)[0].length;
+            if (lead || trail) {
+                const cut = n => Math.min(n * size * 0.25, w * 0.4);
+                const l = cut(lead), t = cut(trail);
+                x += l; w -= l + t; str = str.trim();
+            }
+            // PDF.js menambah spasi semu pada teks rata kiri-kanan
+            if (!/courier|consol|mono/i.test(fi.family)) str = str.replace(/(\S) {2,3}(?=\S)/g, '$1 ');
+            // PDF.js mengurai '…' menjadi '...'; kembalikan bila lebarnya memang selebar elipsis
+            const dots = (str.match(/\.{6,}/g) || []).join('').length;
+            if (dots && (w - (str.length - dots) * size * 0.42) / (dots * size) > 0.29) {
+                str = str.replace(/\.{6,}/g, d => '…'.repeat(Math.floor(d.length / 3)) + '.'.repeat(d.length % 3));
+            }
+            items.push(Object.assign(base, { str, x, w, x1: x + w, spB: lead > 0, spA: trail > 0 }));
         }
 
         // Tautan
@@ -196,6 +545,8 @@
                 if (fn === OPS.save) stack.push(ctm.slice());
                 else if (fn === OPS.restore) { if (stack.length) ctm = stack.pop(); }
                 else if (fn === OPS.transform) ctm = Util.transform(ctm, args);
+                else if (fn === OPS.paintFormXObjectBegin) { stack.push(ctm.slice()); if (args && args[0]) ctm = Util.transform(ctm, args[0]); }
+                else if (fn === OPS.paintFormXObjectEnd) { if (stack.length) ctm = stack.pop(); }
                 else if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageXObjectRepeat) {
                     const full = Util.transform(viewport.transform, ctm);
                     const xs = [], ys = [];
@@ -208,70 +559,33 @@
                         w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys)
                     };
                     if (box.w < 12 || box.h < 12) continue;
+                    // gambar yang diputar: simpan ukuran asli dan sudutnya
+                    const deg = Math.atan2(full[1], full[0]) * 180 / Math.PI, w0 = Math.hypot(full[0], full[1]), h0 = Math.hypot(full[2], full[3]);
+                    if (Math.abs(deg) > 0.7 && full[0] * full[3] - full[1] * full[2] < 0) box.rot = { deg, w: w0, h: h0 };
                     imageArea += Math.min(box.w, W) * Math.min(box.h, H);
                     images.push({ box, id: fn === OPS.paintInlineImageXObject ? null : args[0], inline: fn === OPS.paintInlineImageXObject ? args[0] : null });
                 }
             }
         }
-        // Garis horizontal/vertikal (untuk garis pemisah dan bingkai tabel)
-        const hrules = [], vrules = [];
-        if (opList) {
-            let ctm2 = [1, 0, 0, 1, 0, 0];
-            const stack2 = [];
-            let lineWidth = 1;
-            let pending = [];
-            const toView = (x, y) => {
-                const f = Util.transform(viewport.transform, ctm2);
-                return [f[0] * x + f[2] * y + f[4], f[1] * x + f[3] * y + f[5]];
-            };
-            const addRule = (xa, ya, xb, yb, thick) => {
-                const dx = Math.abs(xb - xa), dy = Math.abs(yb - ya);
-                if (dy <= Math.max(0.8, thick) && dx >= 30) hrules.push({ x0: Math.min(xa, xb), x1: Math.max(xa, xb), y: (ya + yb) / 2, t: Math.max(0.5, thick) });
-                else if (dx <= Math.max(0.8, thick) && dy >= 14) vrules.push({ x: (xa + xb) / 2, y0: Math.min(ya, yb), y1: Math.max(ya, yb), t: Math.max(0.5, thick) });
-            };
-            for (let i = 0; i < opList.fnArray.length; i++) {
-                const fn = opList.fnArray[i], args = opList.argsArray[i];
-                if (fn === OPS.save) stack2.push(ctm2.slice());
-                else if (fn === OPS.restore) { if (stack2.length) ctm2 = stack2.pop(); }
-                else if (fn === OPS.transform) ctm2 = Util.transform(ctm2, args);
-                else if (fn === OPS.setLineWidth) lineWidth = args[0];
-                else if (fn === OPS.constructPath) {
-                    const ops = args[0], co = args[1];
-                    let ci = 0, cx = 0, cy = 0;
-                    for (const op of ops) {
-                        if (op === OPS.moveTo) { cx = co[ci++]; cy = co[ci++]; }
-                        else if (op === OPS.lineTo) {
-                            const nx = co[ci++], ny = co[ci++];
-                            const a = toView(cx, cy), b = toView(nx, ny);
-                            pending.push({ kind: 'line', a, b, w: lineWidth });
-                            cx = nx; cy = ny;
-                        } else if (op === OPS.rectangle) {
-                            const rx = co[ci++], ry = co[ci++], rw = co[ci++], rh = co[ci++];
-                            const p1 = toView(rx, ry), p2 = toView(rx + rw, ry + rh);
-                            pending.push({ kind: 'rect', a: p1, b: p2 });
-                        } else if (op === OPS.curveTo) ci += 6;
-                        else if (op === OPS.curveTo2 || op === OPS.curveTo3) ci += 4;
-                    }
-                } else if (fn === OPS.stroke || fn === OPS.closeStroke || fn === OPS.fill || fn === OPS.eoFill || fn === OPS.fillStroke || fn === OPS.eoFillStroke || fn === OPS.closeFillStroke || fn === OPS.closeEOFillStroke) {
-                    const sc = Math.hypot(ctm2[0], ctm2[1]) || 1;
-                    pending.forEach(seg => {
-                        if (seg.kind === 'line') addRule(seg.a[0], seg.a[1], seg.b[0], seg.b[1], seg.w * sc);
-                        else {
-                            const bw = Math.abs(seg.b[0] - seg.a[0]), bh = Math.abs(seg.b[1] - seg.a[1]);
-                            const x0 = Math.min(seg.a[0], seg.b[0]), y0 = Math.min(seg.a[1], seg.b[1]);
-                            if (bh <= 2.6 && bw >= 30) hrules.push({ x0, x1: x0 + bw, y: y0 + bh / 2, t: Math.max(0.5, bh) });
-                            else if (bw <= 2.6 && bh >= 14) vrules.push({ x: x0 + bw / 2, y0, y1: y0 + bh, t: Math.max(0.5, bw) });
-                            else if (fn !== OPS.fill && fn !== OPS.eoFill && bw >= 30 && bh >= 14) {
-                                // kotak bergaris: empat sisi
-                                hrules.push({ x0, x1: x0 + bw, y: y0, t: 0.75 }, { x0, x1: x0 + bw, y: y0 + bh, t: 0.75 });
-                                vrules.push({ x: x0, y0, y1: y0 + bh, t: 0.75 }, { x: x0 + bw, y0, y1: y0 + bh, t: 0.75 });
-                            }
-                        }
-                    });
-                    pending = [];
-                } else if (fn === OPS.endPath) pending = [];
-            }
-        }
+        // Garis, bidang warna, garis bawah, dan warna teks
+        const vec = opList ? readVectors(opList, viewport, pdfjsLib) : { h: [], v: [], fills: [], shows: [] };
+        matchShownText(items, vec.shows, (it, s) => {
+            if (s.c && !/^0[0-9A-F]0[0-9A-F]0[0-9A-F]$/.test(s.c)) it.color = s.c;
+            // Font standar yang tidak ditanam di PDF hanya bernama "Times"/"Helvetica" di data teks; tebal dan miringnya ada di sini
+            const fi = s.font && s.font !== it.fontId ? fontInfo(s.font) : null;
+            if (fi && fi.known) { it.family = /symbol|wingdings|webdings/i.test(fi.family) ? 'Arial' : fi.family; it.bold = fi.bold; it.italic = fi.italic; }
+        });
+        // garis putih hanya berarti di atas bidang berwarna (pemisah sel), selebihnya tidak terlihat
+        const tinted = vec.fills.filter(f => f.c && luma(f.c) < 0.96);
+        const seen = (s, x, y) => !s.c || luma(s.c) < 0.96 || tinted.some(f => x > f.x0 - 2 && x < f.x1 + 2 && y > f.y0 - 2 && y < f.y1 + 2);
+        const hseg = mergeSegments(vec.h.filter(s => seen(s, (s.x0 + s.x1) / 2, s.y)), 'y', 'x0', 'x1');
+        const vseg = mergeSegments(vec.v.filter(s => seen(s, s.x, (s.y0 + s.y1) / 2)), 'x', 'y0', 'y1');
+        const found = detectGrids(hseg, vseg, vec.fills, W, H);
+        const grids = found.grids;
+        const underlines = markUnderlines(items, hseg.filter(r => !found.used.has(r)), vseg);
+        const visible = r => !r.c || luma(r.c) < 0.93;
+        const hrules = hseg.filter(r => !found.used.has(r) && !underlines.has(r) && r.x1 - r.x0 >= 30 && visible(r));
+        const vrules = vseg.filter(r => !found.used.has(r) && r.y1 - r.y0 >= 14 && visible(r));
 
         let charCount = items.reduce((n, it) => n + it.str.trim().length, 0);
         const imageCoverage = imageArea / (W * H);
@@ -321,7 +635,7 @@
         // bagan/foto yang ditemukan pada halaman scan ikut sebagai gambar
         if (!scanned && ocrFigures.length) ocrFigures.forEach(f => { if (f && f.enc) outImages.push(f); });
 
-        return { W, H, items, images: outImages, hrules, vrules, charCount, scanned, scanImage, ocr, imageCoverage };
+        return { W, H, items, images: outImages, hrules, vrules, grids, charCount, scanned, scanImage, ocr, imageCoverage };
     }
 
     /** Huruf kapital nyasar khas OCR di akhir/awal kata. */
@@ -541,17 +855,68 @@
     /* 2. Baris, segmen, paragraf, tabel                                   */
     /* ------------------------------------------------------------------ */
 
-    function styleKey(r) { return [r.family, r.size, r.bold ? 1 : 0, r.italic ? 1 : 0, r.link || ''].join('|'); }
+    function styleKey(r) { return [r.family, r.size, r.bold ? 1 : 0, r.italic ? 1 : 0, r.underline ? 1 : 0, r.vert || '', r.color || '', r.link || ''].join('|'); }
 
     function pushRun(runs, text, it) {
         if (!text) return;
         const last = runs[runs.length - 1];
-        const r = { text, family: it.family, size: round1(it.size), bold: it.bold, italic: it.italic, link: it.link || null };
+        const r = { text, family: it.family, size: round1(it.vert ? it.hostSize : it.size), bold: it.bold, italic: it.italic, underline: !!it.underline, vert: it.vert || null, color: it.color || null, link: it.link || null };
         if (last && styleKey(last) === styleKey(r)) last.text += text;
         else runs.push(r);
     }
 
-    function buildLines(items) {
+    /** Pangkat dan indeks (m², H₂O, nomor catatan kaki) ditempelkan ke baris induknya, bukan menjadi baris sendiri. */
+    function raiseSmallText(lines) {
+        const big = L => Math.max(...L.items.filter(i => !i.blank).map(i => i.size), 0);
+        for (let i = 0; i < lines.length; i++) {
+            const S = lines[i], s = big(S);
+            if (!s) continue;
+            const own = S.items.filter(i => !i.blank);
+            // dalam baris yang sama
+            own.forEach(it => {
+                if (it.size > s * 0.8) return;
+                const host = own.find(o => o.size > it.size * 1.2 && (Math.abs(o.x1 - it.x) < o.size * 0.4 || Math.abs(o.x - it.x1) < o.size * 0.4));
+                if (!host || Math.abs(host.y - it.y) < host.size * 0.08) return;
+                it.vert = it.y < host.y ? 'superscript' : 'subscript'; it.hostSize = host.size;
+            });
+            for (const L of [lines[i + 1], lines[i - 1]]) {
+                if (!L || L === S || big(L) * 0.8 < s) continue;
+                const hosts = own.map(it => L.items.find(o => !o.blank && o.size * 0.8 >= it.size && (Math.abs(it.x - o.x1) < o.size * 0.4 || Math.abs(o.x - it.x1) < o.size * 0.4) && o.y - it.y < o.size * 0.62 && it.y - o.y < o.size * 0.4));
+                if (hosts.some(h => !h)) continue;
+                own.forEach((it, k) => { it.vert = it.y < hosts[k].y ? 'superscript' : 'subscript'; it.hostSize = hosts[k].size; });
+                own.forEach(it => { it.y0 = it.y; it.y = L.y; L.items.push(it); });
+                lines.splice(i, 1); i--;
+                break;
+            }
+        }
+    }
+
+    /** Celah tegak antara dua kolom teks. Pada jurnal celahnya sempit, sehingga dua kolom bisa terbaca sebagai satu baris. */
+    function findGutter(items) {
+        const text = items.filter(i => !i.blank);
+        if (text.length < 60) return null;
+        const lo = Math.min(...text.map(i => i.x)), hi = Math.max(...text.map(i => i.x1)), w = hi - lo;
+        const rows = new Map();
+        text.forEach(i => { const k = Math.round(i.y / 3); if (!rows.has(k)) rows.set(k, []); rows.get(k).push(i); });
+        const list = Array.from(rows.values());
+        let best = null;
+        for (let g = lo + w * 0.4; g <= lo + w * 0.6; g += 1) {
+            // baris kiri dan kanan tidak selalu sejajar, jadi dihitung terpisah
+            let left = 0, right = 0, cross = 0, l = lo, n = hi;
+            list.forEach(r => {
+                if (r.some(i => i.x < g - 2 && i.x1 > g + 2)) { cross++; return; }
+                const a = Math.max(...r.filter(i => i.x1 <= g + 2).map(i => i.x1)), b = Math.min(...r.filter(i => i.x >= g - 2).map(i => i.x));
+                if (g - a < w * 0.06) { left++; l = Math.max(l, a); }
+                if (b - g < w * 0.06) { right++; n = Math.min(n, b); }
+            });
+            const both = Math.min(left, right);
+            if (both >= 12 && both > cross * 1.5 && n - l >= 7 && (!best || both - cross > best.score)) best = { g: (l + n) / 2, score: both - cross };
+        }
+        return best ? best.g : null;
+    }
+
+    function buildLines(items, ocr) {
+        const gutter = ocr ? null : findGutter(items);
         const sorted = items.slice().sort((a, b) => a.y - b.y || a.x - b.x);
         const lines = [];
         for (const it of sorted) {
@@ -564,6 +929,7 @@
             if (!line) { line = { y: it.y, size: it.size, items: [] }; lines.push(line); }
             line.items.push(it);
         }
+        if (!ocr) raiseSmallText(lines);
 
         for (const L of lines) {
             // y rata-rata (bobot panjang teks), ukuran dominan
@@ -580,16 +946,20 @@
             bySize.forEach((w, k) => { if (w > bw) { bw = w; best = k; } });
             L.size = best;
             L.items.sort((a, b) => a.x - b.x);
-            L.segs = buildSegments(L);
+            L.segs = buildSegments(L, gutter);
             if (!L.segs.length) { L.empty = true; L.text = ''; continue; }
             L.segs = mergeLetterSpaced(L.segs, L.size);
             L.leader = L.items.some(it => it.tocNum);
             L.boxed = L.items.some(it => it.boxed);
             L.x0 = L.segs[0].x0;
             L.x1 = L.segs[L.segs.length - 1].x1;
+            L.maxGap = 0;
+            for (let i = 1; i < L.segs.length; i++) L.maxGap = Math.max(L.maxGap, L.segs[i].x0 - L.segs[i - 1].x1);
             L.text = L.segs.map(s => s.text).join('\t');
         }
-        return lines.filter(L => !L.empty && L.text.trim().length > 0).sort((a, b) => a.y - b.y);
+        const out = lines.filter(L => !L.empty && L.text.trim().length > 0).sort((a, b) => a.y - b.y);
+        out.gutter = gutter;
+        return out;
     }
 
     /** Judul berspasi huruf ("B A B   I I") terpecah jadi banyak segmen 1 huruf: satukan kembali. */
@@ -614,22 +984,24 @@
         return [merged];
     }
 
-    function buildSegments(L) {
+    function buildSegments(L, gutter) {
         const segs = [];
-        let seg = null, prev = null;
+        let seg = null, prev = null, blank = false;
         for (const it of L.items) {
+            if (it.blank) { blank = true; continue; }
             if (seg && prev) {
                 const sz = Math.max(prev.size, it.size);
                 const gap = it.x - prev.x1;
                 // duplikat tumpang tindih (efek tebal buatan)
                 if (it.str === prev.str && Math.abs(it.x - prev.x) < sz * 0.15 && Math.abs(it.y - prev.y) < sz * 0.2) continue;
-                if (gap > sz * 2.0) {
+                if (gap > sz * 2.0 || (gutter && gap >= 6 && prev.x1 <= gutter + 3 && it.x >= gutter - 3)) {
                     segs.push(seg); seg = null;
-                } else if (gap > sz * 0.14 && !/\s$/.test(seg.text) && !/^\s/.test(it.str)) {
+                } else if ((gap > sz * 0.14 || ((blank || prev.spA || it.spB) && gap > sz * 0.09)) && !/\s$/.test(seg.text) && !/^\s/.test(it.str)) {
                     pushRun(seg.runs, ' ', prev);
                     seg.text += ' ';
                 }
             }
+            blank = false;
             if (!seg) seg = { x0: it.x, x1: it.x1, runs: [], text: '' };
             pushRun(seg.runs, it.str, it);
             seg.text += it.str;
@@ -654,14 +1026,14 @@
         const used = new Array(lines.length).fill(false);
         let i = 0;
         while (i < lines.length) {
-            if (lines[i].segs.length < 2 || lines[i].leader) { i++; continue; }
+            if (lines[i].table || lines[i].segs.length < 2 || lines[i].leader) { i++; continue; }
             // perluas ke bawah: baris multi-segmen, atau baris 1 segmen yang rapat (lanjutan sel)
             let j = i;
             while (j + 1 < lines.length) {
                 const cur = lines[j], nx = lines[j + 1];
                 const gapY = nx.y - cur.y;
                 if (gapY > Math.max(cur.size, nx.size) * 3.4) break;
-                if (nx.leader) break;
+                if (nx.leader || nx.table) break;
                 if (nx.segs.length >= 2) { j++; continue; }
                 if (gapY <= nx.size * 1.45 && nx.x0 > ctx.leftMargin - 2 && nx.x1 < cur.x1 + 2) { j++; continue; }
                 break;
@@ -670,7 +1042,16 @@
             const multi = region.filter(l => l.segs.length >= 2);
             if (multi.length < 2) { i++; continue; }
 
-            // kolom = klaster posisi x0 segmen
+            // kolom = celah kosong yang dihormati semua baris (berlaku juga untuk kolom rata tengah/kanan)
+            const gapCols = ctx.ocr ? null : columnsByGaps(region, multi);
+            if (gapCols) {
+                tables.push({ from: i, to: j, anchors: gapCols.map(c => c.x0), tol: 4, cols: gapCols });
+                for (let k = i; k <= j; k++) used[k] = true;
+                i = j + 1;
+                continue;
+            }
+
+            // cadangan: klaster posisi x0 segmen
             const xs = [];
             multi.forEach(l => l.segs.forEach(s => xs.push(s.x0)));
             xs.sort((a, b) => a - b);
@@ -697,6 +1078,18 @@
         return { tables, used };
     }
 
+    function columnsByGaps(region, multi) {
+        const spans = [].concat(...region.map(l => l.segs.map(s => [s.x0, s.x1]))).sort((a, b) => a[0] - b[0]);
+        const cols = [];
+        spans.forEach(([a, b]) => {
+            const c = cols[cols.length - 1];
+            if (c && a < c.x1 + 5) c.x1 = Math.max(c.x1, b); else cols.push({ x0: a, x1: b });
+        });
+        if (cols.length < 2) return null;
+        const count = cols.map(c => multi.filter(l => l.segs.some(s => s.x0 >= c.x0 - 1 && s.x1 <= c.x1 + 1)).length);
+        return count.every(n => n >= Math.max(2, multi.length * 0.3)) ? cols : null;
+    }
+
     function colIndex(anchors, x, tol) {
         let best = 0, bd = Infinity;
         anchors.forEach((a, idx) => { const d = Math.abs(a - x); if (d < bd) { bd = d; best = idx; } });
@@ -708,18 +1101,23 @@
     function buildTable(region, tbl, ctx) {
         const { anchors, tol } = tbl;
         const rows = [];
+        const cols = tbl.cols || null;
         let prevY = null, prevSize = 0;
         const rules = (ctx.hrules || []).filter(r => r.y >= region[0].y - region[0].size * 1.5 && r.y <= region[region.length - 1].y + region[0].size);
+        const between = rules.filter(r => region.some((l, k) => k > 0 && r.y > region[k - 1].y - 1 && r.y < l.y - l.size * 0.5)).length;
+        const ruled = rules.length >= 2 && between >= (region.length - 1) * 0.4;       // hanya garis kepala/kaki tabel: baris ditentukan dari teksnya
         for (const l of region) {
             const ruleBetween = prevY !== null && rules.some(r => r.y > prevY - 1 && r.y < l.y - l.size * 0.5);
-            const startNew = prevY === null || ruleBetween || (rules.length < 2 && (l.y - prevY) > Math.max(prevSize, l.size) * 1.28);
             const cells = new Array(anchors.length).fill(null);
             l.segs.forEach(s => {
-                const c = colIndex(anchors, s.x0, tol);
+                const c = cols ? Math.max(0, cols.findIndex(k => (s.x0 + s.x1) / 2 <= k.x1 + 1)) : colIndex(anchors, s.x0, tol);
                 cells[c] = cells[c] ? { runs: cells[c].runs.concat([{ text: ' ', family: s.runs[0].family, size: s.runs[0].size, bold: false, italic: false, link: null }], s.runs), x0: cells[c].x0, x1: s.x1 } : { runs: s.runs.slice(), x0: s.x0, x1: s.x1 };
             });
+            const last = rows[rows.length - 1];
+            const full = !ctx.ocr && cells[0] && cells.filter(Boolean).length > 1 && last && last.cells[0].length;
+            const startNew = prevY === null || ruleBetween || (!(ctx.ocr ? rules.length >= 2 : ruled) && ((l.y - prevY) > Math.max(prevSize, l.size) * 1.28 || full));
             if (startNew || !rows.length) {
-                rows.push({ cells: cells.map(c => c ? [c] : []), y: l.y, size: l.size });
+                rows.push({ cells: cells.map(c => c ? [c] : []), y: l.y, y0: l.y, size: l.size });
             } else {
                 const row = rows[rows.length - 1];
                 cells.forEach((c, k) => { if (c) row.cells[k].push(c); });
@@ -728,7 +1126,8 @@
             prevY = l.y; prevSize = l.size;
         }
         // gabung potongan sel menjadi paragraf per sel (baris yang membungkus digabung dengan spasi)
-        const outRows = rows.map(r => r.cells.map(parts => {
+        const bounds = cols ? cols.map((c, k) => [k ? (cols[k - 1].x1 + c.x0) / 2 : c.x0 - 6, k < cols.length - 1 ? (c.x1 + cols[k + 1].x0) / 2 : c.x1 + 6]) : null;
+        const outRows = rows.map(r => r.cells.map((parts, k) => {
             if (!parts.length) return { runs: [] };
             const runs = [];
             parts.forEach((p, idx) => {
@@ -741,25 +1140,179 @@
                     if (last && styleKey(last) === styleKey(r)) last.text += r.text; else runs.push(Object.assign({}, r));
                 });
             });
-            return { runs };
+            return { runs, col: k, spans: parts.map(p => [p.x0, p.x1]) };
         }));
+        if (cols) alignColumns(outRows, cols);
 
         // lebar kolom
         let right = 0;
         region.forEach(l => { right = Math.max(right, l.x1); });
-        const widths = anchors.map((a, k) => (k < anchors.length - 1 ? anchors[k + 1] - a : Math.max(36, right - a + 6)));
+        // kolom terakhir diberi ruang sampai margin kanan supaya teksnya tidak turun baris
+        const lastW = a => Math.max(36, right - a + 10, ctx.ocr ? 0 : Math.min(ctx.rightMargin - a + 4, right - a + 60));
+        const widths = bounds ? bounds.map(b => b[1] - b[0])
+            : anchors.map((a, k) => (k < anchors.length - 1 ? anchors[k + 1] - a : lastW(a)));
+        if (bounds && outRows.every(r => !r[r.length - 1].runs.length || r[r.length - 1].align === 'left')) widths[widths.length - 1] = lastW(cols[cols.length - 1].x0) + cols[cols.length - 1].x0 - bounds[bounds.length - 1][0] - 2;
+        const heights = ctx.ocr ? null : rows.map((r, k) => k < rows.length - 1 ? rows[k + 1].y0 - r.y0 : 0);
         const textLen = [];
         outRows.forEach(r => r.forEach(c => textLen.push(c.runs.map(x => x.text).join('').length)));
         const avgLen = textLen.length ? textLen.reduce((a, b) => a + b, 0) / textLen.length : 0;
 
         return {
             type: 'table', top: region[0].y - region[0].size,
-            left: anchors[0], widths, rows: outRows,
+            rowY: rows.map(r => ({ y0: r.y0, y: r.y, size: r.size })),
+            left: bounds ? bounds[0][0] : anchors[0] - (ctx.ocr ? 0 : 4), widths, heights, rows: outRows,
+            pads: bounds ? cols.map((c, k) => [Math.max(0, c.x0 - bounds[k][0]), Math.max(0, bounds[k][1] - c.x1)]) : null,
             bottom: region[region.length - 1].y,
             right: right,
             borders: null,
             avgLen
         };
+    }
+
+    /** Perataan tiap kolom tabel tanpa garis: sisi (kiri/tengah/kanan) yang paling seragam di semua baris. */
+    function alignColumns(rows, cols) {
+        cols.forEach((c, k) => {
+            const cells = rows.map(r => r[k]).filter(x => x.spans);
+            const spread = f => { const v = [].concat(...cells.map(x => x.spans.map(f))); return Math.max(...v) - Math.min(...v); };
+            const l = spread(s => s[0]), r = spread(s => s[1]), m = spread(s => (s[0] + s[1]) / 2);
+            // tidak seragam (mis. sub-butir a, b, c yang menjorok): rata kiri dengan posisi masing-masing
+            const align = l <= 3 ? 'left' : r <= 3 ? 'right' : m <= 3 ? 'center' : 'left';
+            cells.forEach(x => { x.align = align; if (align === 'left') x.shift = Math.min(...x.spans.map(s => s[0])) - c.x0; });
+        });
+    }
+
+    // ---- tabel bergaris ----
+
+    /** Potongan teks yang melintasi garis tegak dipecah di spasi terdekat, supaya masuk ke sel masing-masing. */
+    function splitAtColumns(it, xs) {
+        const cuts = xs.filter(x => x > it.x + 3 && x < it.x1 - 3);
+        if (!cuts.length || !/\s/.test(it.str)) return [it];
+        const cw = it.w / it.str.length, parts = [];
+        let from = 0;
+        cuts.forEach(x => {
+            const at = Math.round((x - it.x) / cw);
+            let best = -1;
+            for (let k = from + 1; k < it.str.length - 1; k++) if (it.str[k] === ' ' && (best < 0 || Math.abs(k - at) < Math.abs(best - at))) best = k;
+            if (best > 0 && Math.abs(best - at) <= 6) { parts.push([from, best]); from = best + 1; }
+        });
+        parts.push([from, it.str.length]);
+        return parts.map(([a, b]) => {
+            const raw = it.str.slice(a, b), str = raw.trim();
+            const x = it.x + (a + raw.search(/\S|$/)) * cw;
+            return Object.assign({}, it, { str, x, w: str.length * cw, x1: x + str.length * cw });
+        }).filter(p => p.str);
+    }
+
+    /** Pindahkan teks yang berada di dalam kisi ke selnya. Mengembalikan null bila kisi itu bukan tabel (mis. grafik). */
+    function takeGrid(grid, items) {
+        const inBox = it => {
+            const cx = (it.x + it.x1) / 2, cy = it.y - it.size * 0.3;
+            return cx > grid.x0 - 1 && cx < grid.x1 + 1 && cy > grid.y0 && cy < grid.y1;
+        };
+        const mine = items.filter(inBox);
+        // label berlatar di tengah kalimat bukan kotak tersendiri
+        if (grid.color && items.some(it => !it.blank && !inBox(it) && it.y - it.size * 0.3 > grid.y0 && it.y - it.size * 0.3 < grid.y1)) return null;
+        const parts = [].concat(...mine.map(it => it.blank ? [it] : splitAtColumns(it, grid.xs)));
+        const buckets = new Map();
+        let crossing = 0, n = 0;
+        parts.forEach(it => {
+            const cx = clamp((it.x + it.x1) / 2, grid.x0 + 0.1, grid.x1 - 0.1), cy = it.y - it.size * 0.3;
+            let c = 0, r = 0;
+            while (c < grid.xs.length - 2 && cx >= grid.xs[c + 1]) c++;
+            while (r < grid.ys.length - 2 && cy >= grid.ys[r + 1]) r++;
+            const cell = grid.owner[r][c];
+            if (!it.blank) { n++; if (it.x < cell.x0 - 4 || it.x1 > cell.x1 + 4) crossing++; }
+            if (!buckets.has(cell)) buckets.set(cell, []);
+            buckets.get(cell).push(it);
+        });
+        const filled = grid.cells.filter(c => (buckets.get(c) || []).some(it => !it.blank)).length;
+        const total = grid.cells.length;
+        if (!n || crossing > Math.max(1, n * 0.2)) return null;
+        if (total > 1 && filled < 2) return null;
+        if (total === 1 && grid.y1 - grid.y0 > 150 && n < 12) return null;        // bidang grafik
+        if (total > 12 && filled < total * 0.1) return null;
+
+        const cells = grid.cells.map(c => Object.assign({}, c, { lines: buildLines(buckets.get(c) || []) }));
+        // jarak teks ke garis tepi sel, dipakai sebagai margin sel di Word
+        let padL = 14, padR = 14;
+        cells.forEach(c => c.lines.forEach(L => { padL = Math.min(padL, L.x0 - c.x0); padR = Math.min(padR, c.x1 - L.x1); }));
+        padL = clamp(padL, 0, 14); padR = clamp(Math.min(padR, padL), 0, 14);
+        const taken = new Set(mine);
+        return {
+            taken,
+            table: {
+                type: 'table', grid: true, top: grid.y0, bottom: grid.y1, left: grid.x0, right: grid.x1,
+                xs: grid.xs, ys: grid.ys, cells, padL, padR
+            }
+        };
+    }
+
+    /** Isi sel menjadi paragraf, lengkap dengan perataan datar dan tegaknya. */
+    function layoutCells(t, ctx) {
+        t.cells.forEach(c => {
+            const left = c.x0 + t.padL, right = c.x1 - t.padR;
+            const cctx = Object.assign({}, ctx, { cell: true, box: t.cells.length === 1, linePitch: 0, leftMargin: left, rightMargin: right, colWidth: Math.max(8, right - left), tables: null });
+            const bg = c.shade ? luma(c.shade) : 1;
+            c.lines.forEach(L => L.segs.forEach(s => s.runs.forEach(r => { if (r.color && Math.abs(luma(r.color) - bg) < 0.12) r.color = null; })));
+            c.blocks = buildParagraphs(c.lines, cctx);
+            c.vAlign = 'top';
+            if (!c.blocks.length) return;
+            const first = c.blocks[0], last = c.blocks[c.blocks.length - 1];
+            const topGap = first.y + first.size * DESCENT - firstLine(first) - c.y0;
+            const botGap = c.y1 - last.lastY - last.size * DESCENT;
+            let start = c.y0;
+            if (topGap > first.size * 0.9 && Math.abs(topGap - botGap) <= Math.max(3, (c.y1 - c.y0) * 0.08)) { c.vAlign = 'center'; start = null; }
+            else if (topGap > 8 && botGap < 4) { c.vAlign = 'bottom'; start = null; }
+            // sel yang pas-pasan: tinggi baris dikunci supaya baris tabel tidak membesar
+            const need = c.blocks.reduce((n, b) => n + lineHeight(b) * b.lines, 0), room = c.y1 - c.y0 - 0.4 - (c.bd.top ? c.bd.top.t : 0);
+            if (need > room && need < room * 1.6) c.blocks.forEach(b => { b.exactLine = lineHeight(b) * room / need; });
+            // teks satu baris yang hampir selebar sel tidak boleh turun baris karena beda pembulatan
+            const oneLine = c.blocks.every(b => b.lines === 1 && !b.tabs), slack = Math.min(...c.blocks.map(b => (right - left) - (b.x1 - b.x0)));
+            const wide = Math.max(...c.lines.map(L => L.x1 - L.x0));
+            if (oneLine ? slack < 4 : right - left - wide < 2) {
+                const cut = pad => Math.max(0, pad - (oneLine ? pad : 1.5));
+                c.tight = { left: c.blocks.every(b => b.align === 'center') ? cut(t.padL) : null, right: cut(t.padR) };
+            }
+            flowSpacing(c.blocks, start);
+        });
+    }
+
+    /** Isi tabel bergaris sebagai baris x kolom sederhana (dipakai PDF ke Teks). */
+    function gridRows(t) {
+        const rows = Array.from({ length: t.ys.length - 1 }, () => Array.from({ length: t.xs.length - 1 }, () => ({ runs: [] })));
+        t.cells.forEach(c => {
+            const runs = rows[c.r][c.c].runs;
+            c.blocks.forEach((b, i) => { if (i && b.runs.length) runs.push(Object.assign({}, b.runs[0], { text: ' ' })); runs.push(...b.runs); });
+        });
+        return rows;
+    }
+
+    /** Tinggi satu baris paragraf di Word (pt). */
+    function lineHeight(b) { return b.exactLine || (b.lineMult || 1) * b.size * lineFactor(b.runs[0] && b.runs[0].family); }
+
+    function firstLine(b) { return b.exactLine || Math.min(lineHeight(b), b.size * lineFactor(b.runs[0] && b.runs[0].family)); }
+
+    /**
+     * Hitung jarak sebelum tiap blok dari posisi aslinya di halaman, sambil mengikuti posisi yang akan dihasilkan Word.
+     * `y` = posisi mulai (null: blok pertama tanpa jarak).
+     */
+    function flowSpacing(blocks, y) {
+        blocks.forEach(b => {
+            if (b.float) return;
+            let top, height;
+            if (b.type === 'para') {
+                const lh = lineHeight(b);
+                // kelebihan spasi baris (1,5 dst.) ditaruh Word di bawah huruf, bukan di atasnya
+                top = b.y + b.size * DESCENT - firstLine(b); height = lh * b.lines;
+            } else if (b.type === 'table') {
+                top = b.top; height = b.grid ? b.bottom - b.top : b.bottom - b.top + 8;
+            } else { top = b.top; height = b.box.h + 3; }
+            let gap = y === null ? 0 : clamp(top - y, 0, 500);
+            if (gap < 0.8) gap = 0;
+            b.spaceBefore = gap;
+            y = (y === null ? top : y + gap) + height;
+        });
+        return y;
     }
 
     // ---- daftar (list) ----
@@ -878,11 +1431,14 @@
         for (let i = 0; i < lines.length; i++) {
             const L = lines[i];
             const headCandidate = isHeadingLine(L, ctx);
-            const list = headCandidate ? null : detectListMarker(L);
+            const list = headCandidate || (ctx.cell && ctx.colWidth < 150) ? null : detectListMarker(L);
+            // teks di beberapa kolom pada satu baris (mis. blok tanda tangan): baris berdiri sendiri, kolom dijaga dengan tab
+            const tabbed = !ctx.ocr && !list && !L.leader && L.segs.length > 1 && L.maxGap > L.size * 3;
             const isHead = !list && headCandidate;
 
             let continues = false;
-            if (cur && !list && !L.leader && !cur.leader && !L.boxed && !cur.boxed) {
+            if (cur && ctx.cell) continues = !list && !tabbed && !cur.tabbed && continuesInCell(cur, L, ctx);
+            else if (cur && !list && !tabbed && !cur.tabbed && !L.leader && !cur.leader && !L.boxed && !cur.boxed) {
                 const gapY = L.y - cur.lastY;
                 const typical = ctx.linePitch && ctx.linePitch < L.size * 2.6 ? ctx.linePitch * 1.25 : 0;
                 const limit = cur.pitch ? Math.max(cur.pitch * 1.3, L.size * 1.55) : Math.max(L.size * 1.75, typical);
@@ -893,13 +1449,14 @@
                 if (cur.list && !alignedLeft && cur.lines === 1 && L.x0 > cur.list.markerX + 3 && L.x0 <= cur.list.markerX + L.size * 4) alignedLeft = true;
                 // baris sebelumnya pendek -> paragraf berakhir
                 const prevShort = cur.lastX1 < ctx.rightMargin - Math.max(ctx.colWidth * 0.22, L.size * 3);
-                const kindOK = cur.heading ? (isHead && L.size === cur.size) : !isHead;
+                const kindOK = !endsHere(cur, L, ctx) && (cur.heading ? (isHead && L.size === cur.size) : !isHead);
                 if (gapY <= limit && sameSize && (cur.lines === 1 ? (alignedLeft || Math.abs(L.x0 - cur.firstX0) <= 8 || (cur.firstX0 > L.x0 && L.x0 >= ctx.leftMargin - 4))
                     : alignedLeft) && !prevShort && kindOK) {
                     continues = true;
                 }
                 // judul panjang multi-baris
                 if (cur.heading && isHead && Math.abs(L.size - cur.size) <= 0.6 && gapY <= L.size * 1.6) continues = true;
+                if (cur.heading && isHead && !ctx.ocr && nextHeading(cur, L, ctx)) continues = false;
             }
 
             if (continues) {
@@ -929,10 +1486,13 @@
                 runs = lineRuns(fake);
                 block.list = { kind: list.kind, num: list.num, suffix: list.suffix, paren: list.paren, markerX: L.x0, textX: Math.max(textX, L.x0 + L.size * 0.8), marker: list.marker };
                 block.contLeft = block.list.textX;
+                if (!ctx.ocr && segs.length > 1) { block.tabs = segs.slice(1).map(s => s.x0 - ctx.leftMargin); block.tabbed = true; }
             } else {
                 runs = lineRuns(L);
                 if (isHead) block.heading = true;
             }
+            if (!list && !L.leader && !ctx.ocr && L.segs.length > 1) block.tabs = L.segs.slice(1).map(s => s.x0 - ctx.leftMargin);
+            if (tabbed) block.tabbed = true;
             if (L.leader) block.leader = true;
             if (L.boxed) { block.boxed = true; block.keepNext = true; }
             block.runs = runs.length ? runs : [{ text: '', family: ctx.bodyFamily, size: L.size, bold: false, italic: false, link: null }];
@@ -944,7 +1504,42 @@
         return blocks;
     }
 
+    const firstWordWidth = L => { const s = L.segs[0]; return /^\S*/.exec(s.text)[0].length / Math.max(1, s.text.length) * (s.x1 - s.x0); };
+
+    /** Dua judul yang berurutan ("2. METODE" lalu "2.1 Teknik ...") bukan satu judul yang turun baris. */
+    function nextHeading(cur, L, ctx) {
+        if (/^(\d{1,2}(\.\d{1,2})*\.?|[A-Z]\.|BAB|Bab)\s/.test(L.text)) return true;
+        const centered = Math.abs((L.x0 + L.x1) - (cur.lefts[cur.lefts.length - 1] + cur.lastX1)) < 8 && Math.abs(L.x0 - cur.contLeft) > 4;
+        return !centered && cur.lastX1 + L.size * 0.25 + firstWordWidth(L) < ctx.rightMargin - ctx.colWidth * 0.15;
+    }
+
+    /** Kalimat selesai, padahal kata berikutnya masih muat di baris itu: berarti paragraf memang diakhiri di situ. */
+    function endsHere(cur, L, ctx) {
+        if (ctx.ocr) return false;
+        const text = runsText(cur.runs);
+        if (/[.…_]{6,}\s*\)?$/.test(text) || /^\(?\s*[.…_]{6,}/.test(L.text)) return true;      // garis isian
+        return /[.:;!?]["”)]?$/.test(text) && /^[A-Z0-9"“(]/.test(L.text) &&
+            cur.lastX1 + L.size * 0.25 + firstWordWidth(L) < ctx.rightMargin - ctx.colWidth * 0.04;
+    }
+
+    /** Di dalam sel: baris berikutnya menyambung hanya bila kata pertamanya memang tidak muat di baris sebelumnya. */
+    function continuesInCell(cur, L, ctx) {
+        if (Math.abs(L.size - cur.size) > 1) return false;
+        if (ctx.box && /courier|consol|mono/i.test(L.segs[0].runs[0].family)) return false;      // blok kode: baris dipertahankan
+        if (L.y - cur.lastY > (cur.pitch ? cur.pitch * 1.25 : L.size * 1.9)) return false;
+        const px0 = cur.lefts[cur.lefts.length - 1], px1 = cur.lastX1;
+        const sameLeft = Math.abs(L.x0 - px0) <= 3 || Math.abs(L.x0 - cur.contLeft) <= 3;
+        const sameCenter = Math.abs((L.x0 + L.x1) - (px0 + px1)) <= 6;
+        const sameRight = Math.abs(L.x1 - px1) <= 2;
+        const hanging = cur.lines === 1 && L.x0 > px0 && L.x0 - px0 <= L.size * 3;
+        if (!sameLeft && !sameCenter && !sameRight && !hanging) return false;
+        const word = firstWordWidth(L);
+        const room = sameLeft || hanging ? ctx.rightMargin - px0 : ctx.colWidth;
+        return (px1 - px0) + L.size * 0.25 + word > room - 1.5;
+    }
+
     function isHeadingLine(L, ctx) {
+        if (ctx.cell) return false;
         const text = L.text.trim();
         if (!text) return false;
         if (L.size >= ctx.bodySize * 1.2 && text.length < 160) return true;
@@ -963,14 +1558,28 @@
 
         let align = 'left';
         const indentFromLeft = b.x0 - colL;
-        if (!b.list && b.lines <= 6 && Math.abs(centerX - pageCenter) < ctx.colWidth * 0.04 && indentFromLeft > ctx.colWidth * 0.06 && right < colR - ctx.colWidth * 0.06) align = 'center';
+        if (ctx.cell && !b.list) {
+            const off = b.lefts.map((l, i) => (l - colL) - (colR - b.rights[i]));
+            const spread = Math.max(...b.lefts) - Math.min(...b.lefts);
+            if (b.tabs) align = 'left';
+            else if (off.every(d => Math.abs(d) <= Math.max(5, ctx.colWidth * 0.04)) && (b.lines > 1 ? spread > 2 : indentFromLeft > 3)) align = 'center';
+            else if (b.rights.every(r => Math.abs(r - colR) <= 2.5) && indentFromLeft > 5 && (b.lines === 1 || spread > 2)) align = 'right';
+            else if (b.lines >= 3 && b.rights.slice(0, -1).every(r => Math.abs(r - colR) <= 2.2)) align = 'both';
+        } else if (b.tabbed) align = 'left';
+        else if (!ctx.ocr && !b.list && b.lines > 1 && Math.max(...b.lefts) - Math.min(...b.lefts) > 6 &&
+            b.lefts.every((l, i) => Math.abs((l + b.rights[i]) / 2 - pageCenter) < 5)) align = 'center';
+        else if (!b.list && b.lines <= 6 && Math.abs(centerX - pageCenter) < ctx.colWidth * 0.04 && indentFromLeft > ctx.colWidth * 0.06 && right < colR - ctx.colWidth * 0.06) align = 'center';
         else if (!b.list && b.lines <= 3 && Math.abs(right - colR) < ctx.colWidth * 0.025 && indentFromLeft > ctx.colWidth * 0.25) align = 'right';
         else if (b.lines >= 3 && !b.list) {
             // rata kiri-kanan: baris tengah berakhir di sisi kanan yang sama
             const mids = b.rights.slice(0, -1);
             const maxR = Math.max(...mids);
-            if (mids.every(r => Math.abs(r - maxR) <= 2.2) && Math.abs(maxR - colR) < ctx.colWidth * 0.06) align = 'both';
-        }
+            const even = mids.every(r => Math.abs(r - maxR) <= 2.2);
+            if (even && Math.abs(maxR - colR) < ctx.colWidth * 0.06) align = 'both';
+            else if (even && !ctx.ocr && b.lines >= 4 && maxR > pageCenter) align = 'both';
+            // paragraf yang lebih sempit dari halaman (mis. abstrak)
+            if (align === 'both' && !ctx.ocr && colR - maxR > 3) b.indentRight = colR - maxR;
+        } else if (b.lines === 2 && !b.list && !ctx.ocr && Math.abs(b.rights[0] - colR) <= 1) align = 'both';
         b.align = align;
 
         // indentasi
@@ -994,7 +1603,7 @@
 
         // spasi
         const pitch = b.pitch || 0;
-        b.lineMult = pitch ? clamp(Math.round(pitch / (b.size * LINE_FACTOR) * 20) / 20, 0.85, 2.6) : 1;
+        b.lineMult = pitch ? clamp(Math.round(pitch / (b.size * lineFactor(b.runs[0] && b.runs[0].family)) * 50) / 50, 0.85, 2.6) : 1;
         if (ctx.ocr) {
             // Hasil OCR: font asli tidak diketahui, jadi pakai tinggi baris persis seperti di halaman asli
             const typical = ctx.linePitch && ctx.linePitch > b.size * 1.05 && ctx.linePitch < b.size * 2.6 ? ctx.linePitch : b.size * 1.2;
@@ -1022,7 +1631,13 @@
             if (buffer.length) { blocks.push(...buildParagraphs(buffer, ctx)); buffer = []; }
         };
         for (let i = 0; i < lines.length; i++) {
-            if (tableAt.has(i)) {
+            if (lines[i].table) {
+                flushBuf();
+                layoutCells(lines[i].table, ctx);
+                lines[i].table.rows = gridRows(lines[i].table);
+                blocks.push(lines[i].table);
+                stats.tables++;
+            } else if (tableAt.has(i)) {
                 flushBuf();
                 const t = tableAt.get(i);
                 const tb = buildTable(lines.slice(t.from, t.to + 1), t, ctx);
@@ -1051,8 +1666,8 @@
             if (sg.text.length >= 10) { const k = Math.round(sg.x0 / 4) * 4; bins.set(k, (bins.get(k) || 0) + 1); }
         }));
         const anchors = Array.from(bins.entries()).filter(e => e[1] >= 5).map(e => e[0]).sort((a, b) => a - b);
-        if (anchors.length < 2) return single;
-        const second = anchors.find(a => a > ctx.leftMargin + ctx.colWidth * 0.3 && a < ctx.leftMargin + ctx.colWidth * 0.72);
+        if (anchors.length < 2 && !ctx.gutter) return single;
+        const second = ctx.gutter ? ctx.gutter + 7 : anchors.find(a => a > ctx.leftMargin + ctx.colWidth * 0.3 && a < ctx.leftMargin + ctx.colWidth * 0.72);
         if (second == null) return single;
         const g = second - 7;
 
@@ -1061,7 +1676,7 @@
         if (crossing > lines.length * 0.25) return single;
 
         let nl = 0, nr = 0, lenSum = 0, lenN = 0;
-        lines.forEach(l => { if (!crosses(l)) l.segs.forEach(sg => {
+        lines.forEach(l => { if (!l.table && !crosses(l)) l.segs.forEach(sg => {
             if (sg.x1 <= g + 3) { nl++; lenSum += sg.text.length; lenN++; }
             else if (sg.x0 >= g) { nr++; lenSum += sg.text.length; lenN++; }
         }); });
@@ -1069,7 +1684,7 @@
 
         const mk = (l, segs) => ({
             y: l.y, size: l.size, segs, x0: segs[0].x0, x1: segs[segs.length - 1].x1,
-            text: segs.map(x => x.text).join('\t')
+            text: segs.map(x => x.text).join('\t'), table: l.table, maxGap: segs.length > 1 ? l.maxGap : 0
         });
         const groups = [];
         let run = [];
@@ -1110,7 +1725,7 @@
             gr.x0 = Math.min(...gr.lines.map(l => l.x0));
             gr.x1 = Math.max(...gr.lines.map(l => l.x1));
             gr.y0 = Math.min(...gr.lines.map(l => l.y));
-            gr.y1 = Math.max(...gr.lines.map(l => l.y));
+            gr.y1 = Math.max(...gr.lines.map(l => l.table ? l.table.bottom : l.y));
         });
     }
 
@@ -1130,12 +1745,28 @@
             if (gmode) ocrPagesRaw.forEach(rp => rp.items.forEach(it => { if (it.size >= gmode * 0.75 && it.size <= gmode * 1.3) it.size = gmode; }));
         }
 
+        // tabel bergaris diambil lebih dulu, sisanya menjadi baris teks biasa
+        const pageTables = rawPages.map(rp => {
+            rp.flowItems = rp.items;
+            if (rp.ocr || rp.scanned || !rp.grids) return [];
+            const out = [];
+            rp.grids.forEach(g => {
+                const res = takeGrid(g, rp.flowItems);
+                if (!res) return;
+                rp.flowItems = rp.flowItems.filter(it => !res.taken.has(it));
+                out.push(res.table);
+            });
+            return out;
+        });
+        // tulisan sangat terang di luar tabel (aslinya di atas bidang berwarna) tidak akan terbaca di kertas putih
+        rawPages.forEach(rp => rp.flowItems.forEach(it => { if (it.color && luma(it.color) > 0.75) it.color = null; }));
+
         // baris per halaman
-        const pageLines = rawPages.map(rp => buildLines(rp.items));
+        const pageLines = rawPages.map(rp => { const ls = buildLines(rp.flowItems, rp.ocr); rp.gutter = ls.gutter; return ls; });
 
         // header / footer berulang + nomor halaman
         if (options.removeHeaderFooter && rawPages.length > 1) {
-            const TOP = 0.12, BOT = 0.9;
+            const TOP = rawPages.length <= 3 ? 0.075 : 0.12, BOT = 0.9;
             // halaman scan: kop surat/buku biasanya lebih tinggi, pakai pita atas yang lebih lebar
             const inBand = (L, H, pi) => L.y < H * (rawPages[pi] && rawPages[pi].ocr ? 0.19 : TOP) || L.y > H * BOT;
             const looseKey = t => t.toLowerCase().replace(/[^a-z]/g, '').slice(0, 14);
@@ -1155,22 +1786,35 @@
                     });
                 });
             });
-            const need = Math.max(2, Math.ceil(rawPages.length * 0.3));
+            const need = Math.max(Math.min(3, rawPages.length), Math.ceil(rawPages.length * 0.3));
+            // teks di bawah tabel pertama atau di atas tabel terakhir adalah isi halaman
+            const amongTables = (L, pi) => pageTables[pi].some(t => L.y < rawPages[pi].H / 2 ? t.top < L.y : t.bottom > L.y);
             pageLines.forEach((lines, pi) => {
                 const H = rawPages[pi].H;
                 pageLines[pi] = lines.filter(L => {
                     // sisa derau OCR (mis. logo terbaca "D") di mana pun di halaman
                     if (rawPages[pi].ocr && L.text.replace(/[^A-Za-z0-9]/g, '').length <= 1) return false;
-                    if (!inBand(L, H, pi)) return true;
+                    if (!inBand(L, H, pi) || amongTables(L, pi)) return true;
                     if (rawPages[pi].ocr && L.text.replace(/[^A-Za-z0-9]/g, '').length <= 2) return false;
                     const k = normalizeHF(L.text);
                     if (/^(halaman|hal\.?|page|h\.)?\s*:?\s*#\s*(\/|dari|of)?\s*#?$/.test(k)) return false;
                     if (/^[-–—\s]*#[-–—\s]*$/.test(k)) return false;
+                    if (L.y > H * BOT && /^[ivxl]{1,6}$/i.test(L.text.trim())) return false;
                     if (isTitle(L, pi)) return (counts.get(exactKey(L)) || 0) < need;
                     const lk = 'L:' + looseKey(L.text);
                     return (counts.get(k) || 0) < need && (lk.length <= 5 || (counts.get(lk) || 0) < need);
                 });
             });
+        }
+
+        // kop/kaki halaman berbentuk tabel yang berulang
+        if (options.removeHeaderFooter && rawPages.length > 2) {
+            const key = t => normalizeHF(t.cells.map(c => c.lines.map(L => L.text).join(' ')).join('|'));
+            const cnt = new Map();
+            const band = (t, pi) => t.bottom < rawPages[pi].H * 0.2 || t.top > rawPages[pi].H * 0.88;
+            pageTables.forEach((ts, pi) => new Set(ts.filter(t => band(t, pi)).map(key)).forEach(k => cnt.set(k, (cnt.get(k) || 0) + 1)));
+            const needT = Math.max(3, Math.ceil(rawPages.length * 0.3));
+            pageTables.forEach((ts, pi) => { pageTables[pi] = ts.filter(t => !band(t, pi) || cnt.get(key(t)) < needT); });
         }
 
         // Gambar yang muncul di posisi & ukuran sama pada banyak halaman = logo/kop header-footer
@@ -1192,6 +1836,7 @@
             sizes.push(L.size); sizeWeights.push(L.text.length);
             if (L.text.length >= 25) { lefts.push(L.x0); rights.push(L.x1); leftW.push(L.text.length); rightW.push(L.text.length); }
         }));
+        pageTables.forEach(ts => ts.forEach(t => t.cells.forEach(c => c.lines.forEach(L => { sizes.push(L.size); sizeWeights.push(L.text.length); }))));
         const bodySize = sizes.length ? modeOf(sizes, 0.5, sizeWeights) : 11;
         const famWeights = new Map();
         rawPages.forEach(rp => rp.items.forEach(it => famWeights.set(it.family, (famWeights.get(it.family) || 0) + it.str.length)));
@@ -1206,6 +1851,13 @@
         // ukuran judul -> level
         const headSizes = Array.from(new Set(sizes.filter(s => s >= bodySize * 1.2).map(s => Math.round(s)))).sort((a, b) => b - a);
 
+        // Halaman dengan baris pendek saja tidak menunjukkan margin kanan yang sebenarnya; pinjam dari halaman lain
+        const pageRightOf = pageLines.map((lines, pi) => Math.max(0, ...lines.filter(L => L.text.length >= 25).map(L => L.x1), ...pageTables[pi].map(t => t.right - 6)));
+        const usualRight = pi => {
+            const same = pageRightOf.filter((r, k) => r && !rawPages[k].ocr && Math.abs(rawPages[k].W - rawPages[pi].W) < 2).sort((a, b) => a - b);
+            return same.length ? same[Math.min(same.length - 1, Math.floor(same.length * 0.8))] : 0;
+        };
+
         const pagesOut = [];
         let listCounter = 0;
         let prevList = null;
@@ -1215,10 +1867,18 @@
             const W = rp.W, H = rp.H;
             const pageLefts = lines.filter(L => L.text.length >= 12).map(L => L.x0);
             const pageRights = lines.filter(L => L.text.length >= 25).map(L => L.x1);
-            const leftMargin = robustLeft(pageLefts, docLeft || W * 0.1);
-            const rightMargin = pageRights.length >= 4
+            const tables = pageTables[pi];
+            const tabLeft = tables.length ? Math.min(...tables.map(t => t.left)) : null, tabRight = tables.length ? Math.max(...tables.map(t => t.right)) : null;
+            const leftMargin = robustLeft(pageLefts, docLeft || tabLeft || W * 0.1);
+            let rightMargin = pageRights.length >= 4
                 ? Math.max(...pageRights.filter(r => r > leftMargin + 50))
-                : (docRight || W * 0.9);
+                : Math.max(docRight || tabRight || W * 0.9, ...pageRights);
+            if (!rp.ocr) {
+                rightMargin = Math.max(rightMargin, pageRightOf[pi]);
+                const usual = usualRight(pi);
+                if (usual > rightMargin && usual - rightMargin < W * 0.2) rightMargin = usual;
+                rightMargin = Math.min(rightMargin, W - 6);
+            }
             const pitches = [];
             for (let i = 1; i < lines.length; i++) {
                 const g = lines[i].y - lines[i - 1].y;
@@ -1226,7 +1886,7 @@
             }
             const linePitch = pitches.length >= 3 ? modeOf(pitches, 0.5) : 0;
             const ctx = {
-                ocr: !!rp.ocr,
+                ocr: !!rp.ocr, gutter: rp.gutter,
                 linePitch,
                 hrules: rp.hrules || [], vrules: rp.vrules || [],
                 pageW: W, pageH: H, bodySize, bodyFamily,
@@ -1242,6 +1902,10 @@
                 stats.scannedPages++;
                 blocks.push({ type: 'scanpage', top: 0, rp });
             } else {
+                tables.forEach(t => {
+                    lines.push({ table: t, y: t.top + 0.1, size: 0, x0: t.left, x1: t.right, text: '', maxGap: 0, segs: [{ x0: t.left, x1: t.right, runs: [], text: '' }] });
+                });
+                lines.sort((a, b) => a.y - b.y);
                 const groups = splitColumns(lines, ctx);
                 if (groups.length > 1) stats.columnPages = (stats.columnPages || 0) + 1;
                 groups.forEach(gr => { gr.blocks = linesToBlocks(gr.lines, gr.ctx, stats); });
@@ -1259,11 +1923,23 @@
                             const cands = groups.filter(gr => gr.kind === 'col' && cx >= gr.x0 - 10 && cx <= gr.x1 + 10 && cy >= gr.y0 - 60 && cy <= gr.y1 + 60);
                             target = cands[0] || groups.filter(gr => gr.kind === 'flow').sort((a, b) => Math.abs((a.y0 + a.y1) / 2 - cy) - Math.abs((b.y0 + b.y1) / 2 - cy))[0] || groups[0];
                         }
+                        // gambar di samping teks/tabel/gambar lain: letakkan persis di posisinya, tidak ikut aliran teks
+                        if (groups.length === 1 && !rp.ocr) {
+                            const over = (y0, y1) => Math.min(y1, im.box.y + im.box.h) - Math.max(y0, im.box.y);
+                            const besideText = lines.some(l => !l.table && over(l.y - l.size * 0.75, l.y) > l.size * 0.4);
+                            const besideTable = tables.some(t => over(t.top, t.bottom) > 4);
+                            const besideImage = rp.images.some(o => o !== im && !(o.box.w * o.box.h > W * H * 0.8) && over(o.box.y, o.box.y + o.box.h) > Math.min(o.box.h, im.box.h) * 0.3);
+                            if (besideText || besideTable || besideImage || im.box.rot) {
+                                blk.float = true;
+                                blk.behind = lines.some(l => !l.table && over(l.y - l.size * 0.75, l.y) > 0 && l.segs.some(s => s.x0 < im.box.x + im.box.w && s.x1 > im.box.x));
+                            }
+                        }
                         target.blocks.push(blk);
                     });
                 }
                 groups.forEach(gr => gr.blocks.sort((a, b) => a.top - b.top));
                 blocks.push(...[].concat(...groups.map(gr => gr.blocks)));
+                blocks.columns = groups.length > 1;
 
                 // judul -> level; daftar -> nomor
                 blocks.forEach(b => {
@@ -1280,10 +1956,20 @@
                 // bingkai tabel dari garis vektor (cadangan: teks pendek = tabel berbingkai)
                 const hr = rp.hrules || [], vr = rp.vrules || [];
                 blocks.forEach(b => {
-                    if (b.type !== 'table') return;
+                    if (b.type !== 'table' || b.grid) return;
                     const inside = hr.filter(r => r.y >= b.top - 6 && r.y <= b.bottom + 10 && (Math.min(r.x1, b.right + 10) - Math.max(r.x0, b.left - 10)) >= (b.right - b.left) * 0.5);
                     const inV = vr.filter(r => r.x >= b.left - 10 && r.x <= b.right + 10 && r.y1 >= b.top - 6 && r.y0 <= b.bottom + 10);
-                    b.borders = (inside.length >= 2 || inV.length >= 2) ? true : (hr.length + vr.length > 0 ? false : b.avgLen < 70);
+                    if (rp.ocr) b.borders = b.avgLen < 70;
+                    else if (inV.length >= 2) b.borders = true;
+                    else {
+                        b.borders = false;
+                        b.rowRules = b.rowY.map((r, k) => {
+                            const from = k ? b.rowY[k - 1].y - 1 : b.top - 6;
+                            return inside.find(h => h.y >= from && h.y < r.y0 - r.size * 0.4) || null;
+                        });
+                        const end = b.rowY[b.rowY.length - 1];
+                        b.endRule = inside.find(h => h.y >= end.y - 1) || null;
+                    }
                     b.usedRules = inside;
                 });
 
@@ -1304,8 +1990,8 @@
                 });
             }
 
-            // nomor daftar
-            blocks.forEach(b => {
+            // nomor daftar (termasuk daftar di dalam sel tabel)
+            [].concat(...blocks.map(b => b.grid ? [b].concat(...b.cells.map(c => c.blocks || [])) : [b])).forEach(b => {
                 if (b.type === 'para' && b.list) {
                     const key = b.list.kind + b.list.suffix + (b.list.paren ? 'p' : '');
                     const contiguous = prevList && prevList.key === key && prevList.page === pi &&
@@ -1322,15 +2008,16 @@
 
             // margin halaman
             const tops = blocks.filter(b => b.type === 'para' || b.type === 'table' || b.type === 'image').map(b => b.top);
-            const bottoms = lines.map(L => L.y);
+            const bottoms = lines.map(L => L.table ? L.table.bottom : L.y);
+            if (!rp.ocr) blocks.forEach(b => { if (b.type === 'image' && !b.float) bottoms.push(Math.min(H, b.box.y + b.box.h)); });
             const margins = {
                 left: clamp(ctx.leftMargin, 28, 180),
-                right: clamp(W - ctx.rightMargin, 28, 180),
-                top: clamp(tops.length ? Math.min(...tops) : 54, 28, 120),
-                bottom: clamp((bottoms.length ? H - Math.max(...bottoms) - 4 : 54) * 0.55, 28, 90)
+                right: clamp(W - ctx.rightMargin - (rp.ocr ? 0 : 1), 28, 180),
+                top: clamp(tops.length ? Math.min(...tops) : 54, rp.ocr ? 28 : 6, 120),
+                bottom: clamp((bottoms.length ? H - Math.max(...bottoms) - 4 : 54) * (rp.ocr || !options.pageBreaks ? 0.55 : 0.3), rp.ocr ? 28 : 14, 90)
             };
             if (scanned) { margins.left = margins.right = margins.top = margins.bottom = 18; }
-            pagesOut.push({ W, H, blocks, margins, ctx, scanned });
+            pagesOut.push({ W, H, blocks, margins, ctx, scanned, exact: !scanned && !rp.ocr && !blocks.columns });
         });
 
         // Margin seragam untuk halaman berukuran sama (mengurangi section break yang tidak perlu)
@@ -1345,11 +2032,27 @@
             if (list.length < 2) return;
             ['left', 'right', 'top', 'bottom'].forEach(side => {
                 const vals = list.map(pg => pg.margins[side]);
-                const med = median(vals);
+                // atas/bawah: ambil yang terkecil agar tidak ada halaman yang isinya terdorong ke halaman berikutnya
+                const med = (side === 'top' || side === 'bottom') && list.every(pg => pg.exact) ? Math.min(...vals) : median(vals);
                 list.forEach(pg => {
                     // sisi kiri/kanan: pakai median, kecuali halaman ini jelas berbeda (> 36 pt)
                     if (Math.abs(pg.margins[side] - med) <= 36 || side === 'top' || side === 'bottom') pg.margins[side] = med;
                 });
+            });
+        });
+
+        // Posisi tegak dan indentasi mengikuti halaman asli (halaman satu kolom yang teksnya bukan hasil OCR)
+        pagesOut.forEach((pg, pi) => {
+            if (!pg.exact) return;
+            const follow = pi > 0 && !options.pageBreaks;
+            const end = flowSpacing(pg.blocks, follow ? null : pg.margins.top);
+            // halaman yang penuh sampai bawah: sisihkan ruang dari jarak antarblok agar satu baris lebih tidak membuat halaman baru
+            const over = options.pageBreaks ? end - (pg.H - pg.margins.bottom - 14) : 0;
+            const gaps = pg.blocks.filter(b => b.spaceBefore > 4), sum = gaps.reduce((n, b) => n + b.spaceBefore - 3, 0);
+            if (over > 0 && sum > 0) gaps.forEach(b => { b.spaceBefore -= (b.spaceBefore - 3) * Math.min(0.6, over / sum); });
+            const shift = pg.ctx.leftMargin - pg.margins.left;
+            if (Math.abs(shift) > 1.5) pg.blocks.forEach(b => {
+                if (b.type === 'para' && (b.align === 'left' || b.align === 'both')) { b.indentLeft += shift; if (b.tabs) b.tabs = b.tabs.map(x => x + shift); }
             });
         });
 
@@ -1362,14 +2065,17 @@
 
     function rPrXml(r, opts) {
         opts = opts || {};
-        let x = '';
+        let x = r.link ? '<w:rStyle w:val="Hyperlink"/>' : '';
         const fam = r.family || 'Times New Roman';
         x += `<w:rFonts w:ascii="${esc(fam)}" w:hAnsi="${esc(fam)}" w:cs="${esc(fam)}" w:eastAsia="${esc(fam)}"/>`;
         if (r.bold || opts.bold) x += '<w:b/><w:bCs/>';
         if (r.italic) x += '<w:i/><w:iCs/>';
-        if (r.link) x += '<w:rStyle w:val="Hyperlink"/>';
-        const hp = Math.max(2, Math.round(r.size * 2));
+        if (r.color) x += `<w:color w:val="${r.color}"/>`;
+        // Word hanya mengenal kelipatan setengah pt; condong ke bawah supaya baris tidak melebar
+        const hp = Math.max(2, Math.round(r.size * 2 - 0.2));
         x += `<w:sz w:val="${hp}"/><w:szCs w:val="${hp}"/>`;
+        if (r.underline) x += '<w:u w:val="single"/>';
+        if (r.vert) x += `<w:vertAlign w:val="${r.vert}"/>`;
         return `<w:rPr>${x}</w:rPr>`;
     }
 
@@ -1411,6 +2117,8 @@
         }
         if (b.leader && extra.textW) {
             ppr += `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="${twips(extra.textW - 2)}"/></w:tabs>`;
+        } else if (b.tabs) {
+            ppr += '<w:tabs>' + b.tabs.map(x => `<w:tab w:val="left" w:pos="${twips(x)}"/>`).join('') + '</w:tabs>';
         }
         const before = twips(b.spaceBefore || 0);
         if (b.exactLine) {
@@ -1420,40 +2128,87 @@
             ppr += `<w:spacing w:before="${before}" w:after="0" w:line="${line}" w:lineRule="auto"/>`;
         }
         const ind = [];
-        if (b.indentLeft || b.hanging || b.firstLine) {
+        if (b.indentLeft || b.hanging || b.firstLine || b.indentRight) {
             ind.push(`w:left="${twips(b.indentLeft)}"`);
             if (b.hanging) ind.push(`w:hanging="${twips(b.hanging)}"`);
             else if (b.firstLine) ind.push(`w:firstLine="${twips(b.firstLine)}"`);
+            if (b.indentRight) ind.push(`w:right="${twips(b.indentRight)}"`);
             ppr += `<w:ind ${ind.join(' ')}/>`;
         }
         const jc = { left: null, center: 'center', right: 'right', both: 'both' }[b.align];
         if (jc) ppr += `<w:jc w:val="${jc}"/>`;
         if (extra.sectPr) ppr += extra.sectPr;
         const runs = (b.runs || []).map(r => textRunXml(r, ctx)).join('');
-        return `<w:p><w:pPr>${ppr}</w:pPr>${runs}</w:p>`;
+        return `<w:p><w:pPr>${ppr}</w:pPr>${extra.floats || ''}${runs}</w:p>`;
+    }
+
+    /** Tabel bergaris: lebar kolom, tinggi baris, gabungan sel, garis, dan warna latar sama seperti di PDF. */
+    function gridTableXml(t, ctx, pageMargins) {
+        const R = t.ys.length - 1, C = t.xs.length - 1;
+        const w = (a, b) => twips(t.xs[b] - t.xs[a]);
+        const owner = Array.from({ length: R }, () => new Array(C));
+        t.cells.forEach(c => { for (let r = c.r; r < c.r + c.rs; r++) for (let k = c.c; k < c.c + c.cs; k++) owner[r][k] = c; });
+        const side = (name, b) => b ? `<w:${name} w:val="single" w:sz="${clamp(Math.round(b.t * 8), 2, 36)}" w:space="0" w:color="${b.c}"/>` : `<w:${name} w:val="nil"/>`;
+        let x = `<w:tbl><w:tblPr><w:tblW w:w="${w(0, C)}" w:type="dxa"/><w:tblInd w:w="${twips(t.left - pageMargins.left)}" w:type="dxa"/><w:tblLayout w:type="fixed"/>` +
+            `<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="${twips(t.padL)}" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="${twips(t.padR)}" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>`;
+        for (let c = 0; c < C; c++) x += `<w:gridCol w:w="${w(c, c + 1)}"/>`;
+        x += '</w:tblGrid>';
+        for (let r = 0; r < R; r++) {
+            // Word menambahkan tebal garis di luar tinggi baris
+            const line = Math.max(0, ...owner[r].map(c => Math.max(c.r === r && c.bd.top ? c.bd.top.t : 0, c.r + c.rs - 1 === r && c.bd.bottom ? c.bd.bottom.t : 0)));
+            const rowH = Math.max(1, t.ys[r + 1] - t.ys[r] - line);
+            x += `<w:tr><w:trPr>${rowH < 200 ? '<w:cantSplit/>' : ''}<w:trHeight w:val="${twips(rowH)}" w:hRule="atLeast"/></w:trPr>`;
+            for (let c = 0; c < C;) {
+                const cell = owner[r][c], start = cell.r === r;
+                let pr = `<w:tcW w:w="${w(cell.c, cell.c + cell.cs)}" w:type="dxa"/>`;
+                if (cell.cs > 1) pr += `<w:gridSpan w:val="${cell.cs}"/>`;
+                if (cell.rs > 1) pr += start ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>';
+                pr += '<w:tcBorders>' + side('top', start ? cell.bd.top : null) + side('left', cell.bd.left) +
+                    side('bottom', r === cell.r + cell.rs - 1 ? cell.bd.bottom : null) + side('right', cell.bd.right) + '</w:tcBorders>';
+                if (cell.shade) pr += `<w:shd w:val="clear" w:color="auto" w:fill="${cell.shade}"/>`;
+                if (cell.tight) pr += `<w:tcMar>${cell.tight.left !== null ? `<w:left w:w="${twips(cell.tight.left)}" w:type="dxa"/>` : ''}<w:right w:w="${twips(cell.tight.right)}" w:type="dxa"/></w:tcMar>`;
+                if (cell.vAlign && cell.vAlign !== 'top') pr += `<w:vAlign w:val="${cell.vAlign}"/>`;
+                const paras = start && cell.blocks && cell.blocks.length
+                    ? cell.blocks.map(b => paraXml(b, ctx)).join('')
+                    : `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${twips(clamp(rowH - 1.5, 1, 12))}" w:lineRule="exact"/></w:pPr></w:p>`;
+                x += `<w:tc><w:tcPr>${pr}</w:tcPr>${paras}</w:tc>`;
+                c = cell.c + cell.cs;
+            }
+            x += '</w:tr>';
+        }
+        return x + '</w:tbl>';
     }
 
     function tableXml(t, ctx, pageMargins, pageW) {
-        const textW = pageW - pageMargins.left - pageMargins.right;
+        if (t.grid) return gridTableXml(t, ctx, pageMargins);
+        const textW = pageW - pageMargins.left - pageMargins.right + (t.heights ? 12 : 0);
+        const mar = t.pads ? 2 : 4;
         let widths = t.widths.slice();
         let total = widths.reduce((a, b) => a + b, 0);
         const maxW = textW - ((t.docLeft != null ? t.docLeft : t.left) - pageMargins.left);
         if (total > maxW && maxW > 50) { const f = maxW / total; widths = widths.map(w => w * f); total = maxW; }
-        const ind = Math.max(0, (t.docLeft != null ? t.docLeft : t.left) - pageMargins.left);
+        const ind = Math.max(t.heights ? -20 : 0, (t.docLeft != null ? t.docLeft : t.left) - pageMargins.left);
         const bd = t.borders
             ? ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="808080"/>`).join('')
             : ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(s => `<w:${s} w:val="nil"/>`).join('');
         let x = `<w:tbl><w:tblPr><w:tblW w:w="${twips(total)}" w:type="dxa"/><w:tblInd w:w="${twips(ind)}" w:type="dxa"/>` +
             `<w:tblBorders>${bd}</w:tblBorders><w:tblLayout w:type="fixed"/>` +
-            `<w:tblCellMar><w:top w:w="30" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="30" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr>`;
+            `<w:tblCellMar><w:top w:w="30" w:type="dxa"/><w:left w:w="${twips(mar)}" w:type="dxa"/><w:bottom w:w="30" w:type="dxa"/><w:right w:w="${twips(mar)}" w:type="dxa"/></w:tblCellMar></w:tblPr>`;
         x += '<w:tblGrid>' + widths.map(w => `<w:gridCol w:w="${twips(w)}"/>`).join('') + '</w:tblGrid>';
-        t.rows.forEach(row => {
-            x += '<w:tr><w:trPr><w:cantSplit/></w:trPr>';
+        t.rows.forEach((row, ri) => {
+            const h = t.heights && t.heights[ri] > 0 ? `<w:trHeight w:val="${twips(t.heights[ri])}" w:hRule="atLeast"/>` : '';
+            x += `<w:tr><w:trPr><w:cantSplit/>${h}</w:trPr>`;
             row.forEach((cell, k) => {
                 const runs = (cell.runs || []);
-                const size = runs.length ? runs[0].size : ctx.bodySize;
-                const para = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>${runs.map(r => textRunXml(r, ctx)).join('')}</w:p>`;
-                x += `<w:tc><w:tcPr><w:tcW w:w="${twips(widths[k])}" w:type="dxa"/></w:tcPr>${para}</w:tc>`;
+                // geser teks ke posisi kolom aslinya di dalam sel
+                const pd = t.pads ? t.pads[k] : [0, 0];
+                const il = cell.align === 'left' ? pd[0] - mar + (cell.shift || 0) : cell.align === 'center' ? pd[0] - pd[1] : 0;
+                const ir = cell.align === 'right' ? pd[1] - mar : cell.align === 'center' ? pd[1] - pd[0] : 0;
+                const ind = il > 0.5 || ir > 0.5 ? `<w:ind w:left="${twips(Math.max(0, il))}" w:right="${twips(Math.max(0, ir))}"/>` : '';
+                const para = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>${ind}${cell.align && cell.align !== 'left' ? `<w:jc w:val="${cell.align}"/>` : ''}</w:pPr>${runs.map(r => textRunXml(r, ctx)).join('')}</w:p>`;
+                const edge = (name, h) => h ? `<w:${name} w:val="single" w:sz="${clamp(Math.round(h.t * 8), 2, 24)}" w:space="0" w:color="${h.c || '000000'}"/>` : '';
+                const rl = t.rowRules ? edge('top', t.rowRules[ri]) + edge('bottom', ri === t.rows.length - 1 ? t.endRule : t.rowRules[ri + 1]) : '';
+                x += `<w:tc><w:tcPr><w:tcW w:w="${twips(widths[k])}" w:type="dxa"/>${rl ? `<w:tcBorders>${rl}</w:tcBorders>` : ''}</w:tcPr>${para}</w:tc>`;
             });
             x += '</w:tr>';
         });
@@ -1461,20 +2216,30 @@
         return x;
     }
 
-    function imageXml(img, ctx, align) {
+    /** pos = null: gambar sebaris; pos = {x, y, behind}: gambar pada posisi tetap di halaman. */
+    function drawingXml(img, ctx, pos) {
         const id = ctx.nextDocPrId();
         const rid = ctx.mediaRel(img);
         const cx = emu(img.wPt), cy = emu(img.hPt);
-        const jc = align && align !== 'left' ? `<w:jc w:val="${align}"/>` : '';
-        const drawing =
-            `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>` +
+        const open = pos
+            ? `<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${251658240 + id}" behindDoc="${pos.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>` +
+              `<wp:positionH relativeFrom="page"><wp:posOffset>${emu(pos.x)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>${emu(pos.y)}</wp:posOffset></wp:positionV>` +
+              `<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>`
+            : `<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>`;
+        return `<w:r><w:drawing>${open}` +
             `<wp:docPr id="${id}" name="Gambar ${id}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>` +
             `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
             `<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="Gambar ${id}"/><pic:cNvPicPr/></pic:nvPicPr>` +
             `<pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
-            `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>` +
-            `</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
-        return `<w:p><w:pPr><w:spacing w:before="60" w:after="60" w:line="240" w:lineRule="auto"/>${jc}</w:pPr>${drawing}</w:p>`;
+            `<pic:spPr><a:xfrm${pos && pos.deg ? ` rot="${Math.round(((pos.deg % 360) + 360) % 360 * 60000)}"` : ''}><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>` +
+            `</a:graphicData></a:graphic></wp:${pos ? 'anchor' : 'inline'}></w:drawing></w:r>`;
+    }
+
+    function imageXml(img, ctx, align, place) {
+        const jc = align && align !== 'left' ? `<w:jc w:val="${align}"/>` : '';
+        const sp = place ? twips(place.before) : 60;
+        const ind = place ? `<w:ind w:left="${twips(place.left)}" w:right="${twips(place.right)}"/>` : '';
+        return `<w:p><w:pPr><w:spacing w:before="${sp}" w:after="${place ? 0 : 60}" w:line="240" w:lineRule="auto"/>${ind}${jc}</w:pPr>${drawingXml(img, ctx, null)}</w:p>`;
     }
 
     function sectPrXml(page, last) {
@@ -1560,19 +2325,43 @@
                 pendingBreak = false;
             };
 
+            const spacer = h => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${twips(Math.max(1, h))}" w:lineRule="exact"/></w:pPr></w:p>`;
+            let floats = '', prevTable = false;
             for (const b of page.blocks) {
-                if (b.type === 'para') {
+                const afterTable = prevTable;
+                prevTable = false;
+                if (b.type === 'image' && b.float) {
+                    if (b.enc) {
+                        const rot = b.box.rot, fw = rot ? rot.w : b.box.w, fh = rot ? rot.h : b.box.h;
+                        floats += drawingXml({ bytes: b.enc.bytes, ext: b.enc.ext, wPt: fw, hPt: fh }, ctxBase, {
+                            x: b.box.x + (b.box.w - fw) / 2, y: b.box.y + (b.box.h - fh) / 2, behind: b.behind, deg: rot ? rot.deg : 0
+                        });
+                        model.stats.images++;
+                    }
+                    prevTable = afterTable;
+                } else if (b.type === 'para') {
                     if (b.runs.length === 1 && !b.runs[0].text.trim()) continue;
-                    body += paraXml(b, ctxBase, { pageBreakBefore: pendingBreak, textW });
-                    pendingBreak = false;
+                    body += paraXml(b, ctxBase, { pageBreakBefore: pendingBreak, textW, floats });
+                    pendingBreak = false; floats = '';
                 } else if (b.type === 'table') {
                     if (pendingBreak) emitBreakParagraph();
+                    if (page.exact && (b.spaceBefore >= 1 || afterTable)) body += spacer(b.spaceBefore || 0);
                     body += tableXml(b, ctxBase, page.margins, page.W);
-                    body += '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>';
+                    if (b.grid) prevTable = true;
+                    else body += '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>';
                 } else if (b.type === 'image') {
                     const enc = b.enc;
                     if (!enc) continue;
                     let w = b.box.w, h = b.box.h;
+                    if (page.exact) {
+                        // ukuran dan posisi asli, walau melewati margin teks (mis. gambar kop surat)
+                        if (pendingBreak) emitBreakParagraph();
+                        body += imageXml({ bytes: enc.bytes, ext: enc.ext, wPt: w, hPt: h }, ctxBase, 'left', {
+                            before: b.spaceBefore || 0, left: b.box.x - page.margins.left, right: Math.min(0, page.W - page.margins.right - b.box.x - w)
+                        });
+                        model.stats.images++;
+                        continue;
+                    }
                     if (w > textW) { h = h * textW / w; w = textW; }
                     const cx = b.box.x + b.box.w / 2;
                     const align = Math.abs(cx - page.W / 2) < page.W * 0.04 ? 'center' : (b.box.x > page.W * 0.55 ? 'right' : 'left');
@@ -1592,6 +2381,11 @@
                     model.stats.images++;
                 }
             }
+
+            if (floats) {
+                body += `<w:p><w:pPr>${pendingBreak ? '<w:pageBreakBefore/>' : ''}<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr>${floats}</w:p>`;
+                pendingBreak = false;
+            } else if (prevTable) body += spacer(1);     // Word butuh paragraf setelah tabel
 
             // akhir bagian: paragraf kosong pembawa sectPr bila halaman berikutnya berbeda
             const next = pages[pi + 1];
@@ -1620,6 +2414,14 @@
             `<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>` +
             `</w:styles>`;
 
+        // Font yang tidak umum: beri tahu Word padanannya supaya tidak jatuh ke font berkait
+        const common = /^(times new roman|arial|calibri|cambria|courier new|verdana|georgia|tahoma|segoe ui|symbol|consolas|cambria math|garamond|trebuchet ms|aptos|book antiqua|bookman old style|century.*|comic sans ms|impact|arial .*)$/i;
+        const rare = Array.from(new Set((documentXml.match(/w:ascii="[^"]+"/g) || []).map(x => x.slice(9, -1)))).filter(f => !common.test(f));
+        const fontTableXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` + rare.map(f => {
+            const serif = /(^|[^s])serif|roman|times|garamond|playfair|merriweather|lora|baskerville|palatino|minion|slab/i.test(f.replace(/sans.?serif/i, ''));
+            return `<w:font w:name="${f}"><w:altName w:val="${serif ? 'Times New Roman' : 'Arial'}"/><w:family w:val="${serif ? 'roman' : 'swiss'}"/><w:pitch w:val="variable"/></w:font>`;
+        }).join('') + '</w:fonts>';
+
         const numberingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${abstract.join('')}${nums.join('')}</w:numbering>`;
         const settingsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`;
 
@@ -1631,6 +2433,7 @@
             `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
             `<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>` +
             `<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>` +
+            `<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>` +
             `<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>` +
             `<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>` +
             `<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
@@ -1644,6 +2447,7 @@
             `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
             `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>` +
             `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>` +
+            `<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>` +
             rels.join('') + `</Relationships>`;
 
         const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -1656,6 +2460,7 @@
         zip.file('word/styles.xml', stylesXml);
         zip.file('word/numbering.xml', numberingXml);
         zip.file('word/settings.xml', settingsXml);
+        zip.file('word/fontTable.xml', fontTableXml);
         zip.file('word/_rels/document.xml.rels', docRels);
         zip.file('docProps/core.xml', core);
         zip.file('docProps/app.xml', app);

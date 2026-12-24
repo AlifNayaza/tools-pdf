@@ -108,7 +108,7 @@ Semua alat memakai alur yang sama: **pilih file → atur → unduh**. File bisa 
 2. **Gabung PDF**: menyatukan beberapa PDF, urutan diatur dengan seret atau tombol naik/turun.
 3. **Pisah PDF**: mengambil halaman lewat klik gambar halaman atau mengetik rentang. Hasil satu PDF, per rentang, atau per halaman.
 4. **Putar PDF**: memutar halaman satu per satu atau semuanya.
-5. **PDF ke Word**: `.docx` yang bisa diedit (judul, paragraf, daftar, tabel, gambar), termasuk OCR untuk hasil scan.
+5. **PDF ke Word**: `.docx` yang bisa diedit (judul, paragraf, daftar, tabel bergaris dengan gabungan sel dan warna latar, warna teks, garis bawah, gambar), termasuk OCR untuk hasil scan.
 6. **PDF ke Gambar**: JPG atau PNG, 96/150/300 DPI.
 7. **PDF ke Gambar Panjang**: semua halaman disambung; dokumen sangat panjang dibagi otomatis menjadi beberapa gambar.
 8. **PDF ke Teks**: teks per paragraf ke `.txt` atau Markdown.

@@ -51,7 +51,9 @@
         model.pages.forEach((p, i) => {
             if (pageMarks && model.pages.length > 1) out.push(md ? `${i ? '---\n\n' : ''}<!-- Halaman ${i + 1} -->` : `===== Halaman ${i + 1} =====`);
             let prevList = false;
-            p.blocks.forEach(b => {
+            // kotak berisi teks (satu sel) dibaca sebagai paragraf biasa, bukan tabel
+            const blocks = [].concat(...p.blocks.map(b => b.grid && b.cells.length === 1 ? b.cells[0].blocks : [b]));
+            blocks.forEach(b => {
                 if (b.type === 'table') {
                     const rows = b.rows.map(r => r.map(c => c.runs.map(x => x.text).join('').replace(/\s+/g, ' ').trim()));
                     out.push(md
